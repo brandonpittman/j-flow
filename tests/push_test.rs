@@ -10,100 +10,13 @@ use common::*;
 use predicates::prelude::*;
 
 #[test]
-fn test_push_append_creates_remote_branch() {
-    let (repo, remote) = create_jj_repo_with_remote();
-    create_jflow_config(repo.path());
-    std::fs::write(repo.path().join("f.txt"), "v1").unwrap();
-    jj(&repo, &["describe", "-m", "Add feature"]);
-    let (_shim, path, _log) = gh_shim();
-
-    Command::cargo_bin("jf")
-        .unwrap()
-        .args(["push", "--append", "-b", "feat"])
-        .env("PATH", &path)
-        .current_dir(repo.path())
-        .assert()
-        .success();
-
-    // Branch exists and its tree matches the local change
-    assert!(git_ref_exists(remote.path(), "refs/heads/feat"));
-    let remote_tree = git_rev_parse(remote.path(), "refs/heads/feat^{tree}");
-    assert_eq!(remote_tree, jj_tree_id(&repo, "@"));
-}
-
-#[test]
-fn test_push_append_adds_commit_on_amend() {
-    let (repo, remote) = create_jj_repo_with_remote();
-    create_jflow_config(repo.path());
-    std::fs::write(repo.path().join("f.txt"), "v1").unwrap();
-    jj(&repo, &["describe", "-m", "Add feature"]);
-    let (_shim, path, _log) = gh_shim();
-
-    Command::cargo_bin("jf")
-        .unwrap()
-        .args(["push", "--append", "-b", "feat"])
-        .env("PATH", &path)
-        .current_dir(repo.path())
-        .assert()
-        .success();
-    let head1 = git_rev_parse(remote.path(), "refs/heads/feat");
-
-    // Amend the change: new content, same change
-    std::fs::write(repo.path().join("f.txt"), "v2").unwrap();
-
-    Command::cargo_bin("jf")
-        .unwrap()
-        .args(["push", "--append"])
-        .env("PATH", &path)
-        .current_dir(repo.path())
-        .assert()
-        .success();
-    let head2 = git_rev_parse(remote.path(), "refs/heads/feat");
-
-    // Append semantics: new commit ON TOP of the previous head, not a force-move
-    assert_ne!(head1, head2);
-    let parent = git_rev_parse(remote.path(), "refs/heads/feat^");
-    assert_eq!(parent, head1, "append must stack a commit on the old head");
-    let remote_tree = git_rev_parse(remote.path(), "refs/heads/feat^{tree}");
-    assert_eq!(remote_tree, jj_tree_id(&repo, "@"), "final tree must match local");
-}
-
-#[test]
-fn test_push_append_noop_when_unchanged() {
-    let (repo, remote) = create_jj_repo_with_remote();
-    create_jflow_config(repo.path());
-    std::fs::write(repo.path().join("f.txt"), "v1").unwrap();
-    jj(&repo, &["describe", "-m", "Add feature"]);
-    let (_shim, path, _log) = gh_shim();
-
-    Command::cargo_bin("jf")
-        .unwrap()
-        .args(["push", "--append", "-b", "feat"])
-        .env("PATH", &path)
-        .current_dir(repo.path())
-        .assert()
-        .success();
-    let head1 = git_rev_parse(remote.path(), "refs/heads/feat");
-
-    // Push again with nothing changed — no extra commit
-    Command::cargo_bin("jf")
-        .unwrap()
-        .args(["push", "--append"])
-        .env("PATH", &path)
-        .current_dir(repo.path())
-        .assert()
-        .success();
-    let head2 = git_rev_parse(remote.path(), "refs/heads/feat");
-
-    assert_eq!(head1, head2, "unchanged push must not add commits");
-}
-
-#[test]
 fn test_push_creates_remote_branch() {
     let (repo, remote) = create_jj_repo_with_remote();
     create_jflow_config(repo.path());
     jj(&repo, &["describe", "-m", "Add feature"]);
     let (_shim, path, _log) = gh_shim();
+
+    jj(&repo, &["bookmark", "create", "add-feature", "-r", "@"]);
 
     Command::cargo_bin("jf")
         .unwrap()
@@ -118,38 +31,13 @@ fn test_push_creates_remote_branch() {
 }
 
 #[test]
-fn test_push_applies_bookmark_prefix() {
-    let (repo, remote) = create_jj_repo_with_remote();
-    create_jflow_config_with(
-        repo.path(),
-        r#"
-[github]
-push_style = "squash"
-
-[bookmarks]
-prefix = "jf/"
-"#,
-    );
-    jj(&repo, &["describe", "-m", "Add feature"]);
-    let (_shim, path, _log) = gh_shim();
-
-    Command::cargo_bin("jf")
-        .unwrap()
-        .args(["push", "-b", "add-feature"])
-        .env("PATH", &path)
-        .current_dir(repo.path())
-        .assert()
-        .success();
-
-    assert!(git_ref_exists(remote.path(), "refs/heads/jf/add-feature"));
-}
-
-#[test]
 fn test_push_after_amend_moves_remote_ref() {
     let (repo, remote) = create_jj_repo_with_remote();
     create_jflow_config(repo.path());
     jj(&repo, &["describe", "-m", "Add feature"]);
     let (_shim, path, _log) = gh_shim();
+
+    jj(&repo, &["bookmark", "create", "feat", "-r", "@"]);
 
     Command::cargo_bin("jf")
         .unwrap()
@@ -213,6 +101,8 @@ fn test_push_without_gh_skips_pr_creation() {
     jj(&repo, &["describe", "-m", "Add feature"]);
     let (_bin, path) = path_without_gh();
 
+    jj(&repo, &["bookmark", "create", "feat", "-r", "@"]);
+
     Command::cargo_bin("jf")
         .unwrap()
         .args(["push", "-b", "feat"])
@@ -233,6 +123,8 @@ fn test_push_creates_primary_when_remote_empty() {
     jj(&repo, &["describe", "-m", "Initial commit"]);
     jj(&repo, &["new", "-m", "Feature"]);
     let (_shim, path, _log) = gh_shim();
+
+    jj(&repo, &["bookmark", "create", "feat", "-r", "@"]);
 
     Command::cargo_bin("jf")
         .unwrap()
@@ -256,6 +148,8 @@ fn test_push_skips_empty_undescribed_changes() {
     jj(&repo, &["new"]);
     let (_shim, path, _log) = gh_shim();
 
+    jj(&repo, &["bookmark", "create", "feat", "-r", "@-"]);
+
     Command::cargo_bin("jf")
         .unwrap()
         .args(["push", "-b", "feat"])
@@ -269,81 +163,12 @@ fn test_push_skips_empty_undescribed_changes() {
 }
 
 #[test]
-fn test_status_append_synced_after_push() {
-    let (repo, _remote) = create_jj_repo_with_remote();
-    create_jflow_config_with(
-        repo.path(),
-        r#"
-[github]
-push_style = "append"
-"#,
-    );
-    std::fs::write(repo.path().join("f.txt"), "v1").unwrap();
-    jj(&repo, &["describe", "-m", "Add feature"]);
-    let (_shim, path, _log) = gh_shim();
-
-    Command::cargo_bin("jf")
-        .unwrap()
-        .args(["push", "-b", "feat"])
-        .env("PATH", &path)
-        .current_dir(repo.path())
-        .assert()
-        .success();
-
-    Command::cargo_bin("jf")
-        .unwrap()
-        .args(["status"])
-        .env("PATH", &path)
-        .current_dir(repo.path())
-        .assert()
-        .success()
-        .stdout(predicate::str::contains("\u{2713}"))
-        .stdout(predicate::str::contains("diverged").not())
-        .stdout(predicate::str::contains("needs push").not());
-}
-
-#[test]
-fn test_status_append_needs_push_after_amend() {
-    let (repo, _remote) = create_jj_repo_with_remote();
-    create_jflow_config_with(
-        repo.path(),
-        r#"
-[github]
-push_style = "append"
-"#,
-    );
-    std::fs::write(repo.path().join("f.txt"), "v1").unwrap();
-    jj(&repo, &["describe", "-m", "Add feature"]);
-    let (_shim, path, _log) = gh_shim();
-
-    Command::cargo_bin("jf")
-        .unwrap()
-        .args(["push", "-b", "feat"])
-        .env("PATH", &path)
-        .current_dir(repo.path())
-        .assert()
-        .success();
-
-    // Amend: local tree now differs from the remote branch head's tree
-    std::fs::write(repo.path().join("f.txt"), "v2").unwrap();
-
-    Command::cargo_bin("jf")
-        .unwrap()
-        .args(["status"])
-        .env("PATH", &path)
-        .current_dir(repo.path())
-        .assert()
-        .success()
-        .stdout(predicate::str::contains("needs push"))
-        .stdout(predicate::str::contains("diverged").not());
-}
-
-#[test]
 fn test_push_rejects_empty_description() {
     let (repo, _remote) = create_jj_repo_with_remote();
     create_jflow_config(repo.path());
     // Non-empty change, but no description
     std::fs::write(repo.path().join("f.txt"), "x").unwrap();
+    jj(&repo, &["bookmark", "create", "feat", "-r", "@"]);
     let (_shim, path, _log) = gh_shim();
 
     Command::cargo_bin("jf")
@@ -354,485 +179,6 @@ fn test_push_rejects_empty_description() {
         .assert()
         .failure()
         .stderr(predicate::str::contains("must have descriptions"));
-}
-
-#[test]
-fn test_push_append_prefix_forces_append() {
-    // squash default, but bookmark matches an append prefix
-    let (repo, remote) = create_jj_repo_with_remote();
-    create_jflow_config_with(
-        repo.path(),
-        r#"
-[github]
-push_style = "squash"
-append_prefixes = ["release/"]
-"#,
-    );
-    std::fs::write(repo.path().join("f.txt"), "v1").unwrap();
-    jj(&repo, &["describe", "-m", "Release v1"]);
-    let (_shim, path, _log) = gh_shim();
-
-    Command::cargo_bin("jf")
-        .unwrap()
-        .args(["push", "-b", "release/v1"])
-        .env("PATH", &path)
-        .current_dir(repo.path())
-        .assert()
-        .success()
-        .stdout(predicate::str::contains("release/v1 (style: append)"));
-    let head1 = git_rev_parse(remote.path(), "refs/heads/release/v1");
-
-    // Amend and push again — append semantics: commit stacked on old head
-    std::fs::write(repo.path().join("f.txt"), "v2").unwrap();
-
-    Command::cargo_bin("jf")
-        .unwrap()
-        .args(["push"])
-        .env("PATH", &path)
-        .current_dir(repo.path())
-        .assert()
-        .success();
-    let parent = git_rev_parse(remote.path(), "refs/heads/release/v1^");
-    assert_eq!(parent, head1, "prefix match must push append-style");
-}
-
-#[test]
-fn test_push_squash_flag_overrides_prefix() {
-    let (repo, remote) = create_jj_repo_with_remote();
-    create_jflow_config_with(
-        repo.path(),
-        r#"
-[github]
-push_style = "squash"
-append_prefixes = ["release/"]
-"#,
-    );
-    std::fs::write(repo.path().join("f.txt"), "v1").unwrap();
-    jj(&repo, &["describe", "-m", "Release v1"]);
-    let (_shim, path, _log) = gh_shim();
-
-    Command::cargo_bin("jf")
-        .unwrap()
-        .args(["push", "--squash", "-b", "release/v1"])
-        .env("PATH", &path)
-        .current_dir(repo.path())
-        .assert()
-        .success()
-        .stdout(predicate::str::contains("style: append").not());
-
-    // Squash push: remote ref is the local commit itself
-    let sha = git_rev_parse(remote.path(), "refs/heads/release/v1");
-    assert_eq!(sha, jj_commit_id(&repo, "@"));
-}
-
-#[test]
-fn test_push_nonmatching_bookmark_uses_default() {
-    let (repo, remote) = create_jj_repo_with_remote();
-    create_jflow_config_with(
-        repo.path(),
-        r#"
-[github]
-push_style = "squash"
-append_prefixes = ["release/"]
-"#,
-    );
-    std::fs::write(repo.path().join("f.txt"), "v1").unwrap();
-    jj(&repo, &["describe", "-m", "Add feature"]);
-    let (_shim, path, _log) = gh_shim();
-
-    Command::cargo_bin("jf")
-        .unwrap()
-        .args(["push", "-b", "feat"])
-        .env("PATH", &path)
-        .current_dir(repo.path())
-        .assert()
-        .success()
-        .stdout(predicate::str::contains("style: append").not());
-
-    let sha = git_rev_parse(remote.path(), "refs/heads/feat");
-    assert_eq!(sha, jj_commit_id(&repo, "@"));
-}
-
-#[test]
-fn test_local_squash_overrides_global_append() {
-    // Global ~/.jflow.toml says append; local .jflow.toml explicitly says
-    // squash. The explicit local value must win even though "squash" is
-    // also the built-in default.
-    let (repo, remote) = create_jj_repo_with_remote();
-    let home = tempfile::tempdir().unwrap();
-    std::fs::write(
-        home.path().join(".jflow.toml"),
-        "[github]\npush_style = \"append\"\n",
-    )
-    .unwrap();
-    create_jflow_config(repo.path()); // explicit push_style = "squash"
-    std::fs::write(repo.path().join("f.txt"), "v1").unwrap();
-    jj(&repo, &["describe", "-m", "Add feature"]);
-    let (_shim, path, _log) = gh_shim();
-
-    Command::cargo_bin("jf")
-        .unwrap()
-        .args(["push", "-b", "feat"])
-        .env("PATH", &path)
-        .env("HOME", home.path())
-        .current_dir(repo.path())
-        .assert()
-        .success()
-        .stdout(predicate::str::contains("style: append").not());
-
-    // Squash push: remote ref is the local commit itself
-    let sha = git_rev_parse(remote.path(), "refs/heads/feat");
-    assert_eq!(sha, jj_commit_id(&repo, "@"));
-}
-
-#[test]
-fn test_status_append_prefix_synced_after_push() {
-    // Status must judge prefix-matched bookmarks by tree (append logic),
-    // not commit tracking, or they'd misreport after an append push
-    let (repo, _remote) = create_jj_repo_with_remote();
-    create_jflow_config_with(
-        repo.path(),
-        r#"
-[github]
-push_style = "squash"
-append_prefixes = ["release/"]
-"#,
-    );
-    std::fs::write(repo.path().join("f.txt"), "v1").unwrap();
-    jj(&repo, &["describe", "-m", "Release v1"]);
-    let (_shim, path, _log) = gh_shim();
-
-    Command::cargo_bin("jf")
-        .unwrap()
-        .args(["push", "-b", "release/v1"])
-        .env("PATH", &path)
-        .current_dir(repo.path())
-        .assert()
-        .success();
-
-    // Amend + push again: remote head is now a synthetic append commit,
-    // so commit tracking would misreport — tree comparison must apply
-    std::fs::write(repo.path().join("f.txt"), "v2").unwrap();
-
-    Command::cargo_bin("jf")
-        .unwrap()
-        .args(["push"])
-        .env("PATH", &path)
-        .current_dir(repo.path())
-        .assert()
-        .success();
-
-    Command::cargo_bin("jf")
-        .unwrap()
-        .args(["status"])
-        .env("PATH", &path)
-        .current_dir(repo.path())
-        .assert()
-        .success()
-        .stdout(predicate::str::contains("\u{2713}"))
-        .stdout(predicate::str::contains("diverged").not())
-        .stdout(predicate::str::contains("needs push").not());
-}
-
-#[test]
-fn test_status_append_prefix_needs_push_after_amend() {
-    // Local tree differs from the remote append head — status must say so
-    let (repo, _remote) = create_jj_repo_with_remote();
-    create_jflow_config_with(
-        repo.path(),
-        r#"
-[github]
-push_style = "squash"
-append_prefixes = ["release/"]
-"#,
-    );
-    std::fs::write(repo.path().join("f.txt"), "v1").unwrap();
-    jj(&repo, &["describe", "-m", "Release v1"]);
-    let (_shim, path, _log) = gh_shim();
-
-    Command::cargo_bin("jf")
-        .unwrap()
-        .args(["push", "-b", "release/v1"])
-        .env("PATH", &path)
-        .current_dir(repo.path())
-        .assert()
-        .success();
-
-    std::fs::write(repo.path().join("f.txt"), "v2").unwrap();
-
-    Command::cargo_bin("jf")
-        .unwrap()
-        .args(["status"])
-        .env("PATH", &path)
-        .current_dir(repo.path())
-        .assert()
-        .success()
-        .stdout(predicate::str::contains("needs push"))
-        .stdout(predicate::str::contains("diverged").not());
-}
-
-#[test]
-fn test_status_marks_append_bookmarks() {
-    // Status should tag append-style bookmarks so it's obvious which
-    // push semantics apply; squash bookmarks stay unmarked
-    let (repo, _remote) = create_jj_repo_with_remote();
-    create_jflow_config_with(
-        repo.path(),
-        r#"
-[github]
-push_style = "squash"
-append_prefixes = ["release/"]
-"#,
-    );
-    std::fs::write(repo.path().join("f.txt"), "v1").unwrap();
-    jj(&repo, &["describe", "-m", "Release v1"]);
-    let (_shim, path, _log) = gh_shim();
-
-    Command::cargo_bin("jf")
-        .unwrap()
-        .args(["push", "-b", "release/v1"])
-        .env("PATH", &path)
-        .current_dir(repo.path())
-        .assert()
-        .success();
-
-    Command::cargo_bin("jf")
-        .unwrap()
-        .args(["status"])
-        .env("PATH", &path)
-        .current_dir(repo.path())
-        .assert()
-        .success()
-        .stdout(predicate::str::contains("(append)"));
-}
-
-#[test]
-fn test_status_no_append_marker_for_squash_bookmark() {
-    let (repo, _remote) = create_jj_repo_with_remote();
-    create_jflow_config(repo.path());
-    std::fs::write(repo.path().join("f.txt"), "v1").unwrap();
-    jj(&repo, &["describe", "-m", "Add feature"]);
-    let (_shim, path, _log) = gh_shim();
-
-    Command::cargo_bin("jf")
-        .unwrap()
-        .args(["push", "-b", "feat"])
-        .env("PATH", &path)
-        .current_dir(repo.path())
-        .assert()
-        .success();
-
-    Command::cargo_bin("jf")
-        .unwrap()
-        .args(["status"])
-        .env("PATH", &path)
-        .current_dir(repo.path())
-        .assert()
-        .success()
-        .stdout(predicate::str::contains("(append)").not());
-}
-
-#[test]
-fn test_push_squash_recovers_conflicted_append_branch() {
-    // Append pushes happen via raw git, so a later fetch imports the
-    // synthetic remote head and tracking it conflicts the bookmark.
-    // A squash push must resolve the conflict (branch = the change), not die.
-    let (repo, remote) = create_jj_repo_with_remote();
-    create_jflow_config_with(
-        repo.path(),
-        r#"
-[github]
-push_style = "squash"
-append_prefixes = ["release/"]
-"#,
-    );
-    std::fs::write(repo.path().join("f.txt"), "v1").unwrap();
-    jj(&repo, &["describe", "-m", "Release v1"]);
-    let (_shim, path, _log) = gh_shim();
-
-    Command::cargo_bin("jf")
-        .unwrap()
-        .args(["push", "-b", "release/v1"])
-        .env("PATH", &path)
-        .current_dir(repo.path())
-        .assert()
-        .success();
-
-    // Amend + append push puts a synthetic commit on the remote
-    std::fs::write(repo.path().join("f.txt"), "v2").unwrap();
-    Command::cargo_bin("jf")
-        .unwrap()
-        .args(["push"])
-        .env("PATH", &path)
-        .current_dir(repo.path())
-        .assert()
-        .success();
-
-    // Import the diverged remote bookmark
-    jj(&repo, &["git", "fetch"]);
-
-    Command::cargo_bin("jf")
-        .unwrap()
-        .args(["push", "--squash"])
-        .env("PATH", &path)
-        .current_dir(repo.path())
-        .assert()
-        .success();
-
-    // Squash semantics: remote branch force-moved to the local commit
-    let sha = git_rev_parse(remote.path(), "refs/heads/release/v1");
-    assert_eq!(sha, jj_commit_id(&repo, "@"));
-}
-
-#[test]
-fn test_push_squash_resets_append_branch_without_fetch() {
-    // Two append pushes leave a synthetic 2-deep history on the remote
-    // that jj has never explicitly fetched. `jf push --squash` must still
-    // collapse the branch back to the change's real commit.
-    let (repo, remote) = create_jj_repo_with_remote();
-    create_jflow_config(repo.path());
-    std::fs::write(repo.path().join("f.txt"), "v1").unwrap();
-    jj(&repo, &["describe", "-m", "Add feature"]);
-    let (_shim, path, _log) = gh_shim();
-
-    Command::cargo_bin("jf")
-        .unwrap()
-        .args(["push", "--append", "-b", "feat"])
-        .env("PATH", &path)
-        .current_dir(repo.path())
-        .assert()
-        .success();
-
-    std::fs::write(repo.path().join("f.txt"), "v2").unwrap();
-    Command::cargo_bin("jf")
-        .unwrap()
-        .args(["push", "--append"])
-        .env("PATH", &path)
-        .current_dir(repo.path())
-        .assert()
-        .success();
-
-    // No jj git fetch here — straight to squash
-    Command::cargo_bin("jf")
-        .unwrap()
-        .args(["push", "--squash"])
-        .env("PATH", &path)
-        .current_dir(repo.path())
-        .assert()
-        .success();
-
-    // Squash semantics: remote branch is the local commit itself
-    let sha = git_rev_parse(remote.path(), "refs/heads/feat");
-    assert_eq!(sha, jj_commit_id(&repo, "@"));
-    let remote_tree = git_rev_parse(remote.path(), "refs/heads/feat^{tree}");
-    assert_eq!(remote_tree, jj_tree_id(&repo, "@"));
-}
-
-#[test]
-fn test_push_squash_resets_remote_moved_externally() {
-    // The remote branch gained a synthetic append commit jf never made
-    // (e.g. an append push from another machine). jj's recorded remote
-    // position is stale, so its force-with-lease push rejects — squash
-    // push must recover and force the branch back to the change.
-    let (repo, remote) = create_jj_repo_with_remote();
-    create_jflow_config(repo.path());
-    std::fs::write(repo.path().join("f.txt"), "v1").unwrap();
-    jj(&repo, &["describe", "-m", "Add feature"]);
-    let (_shim, path, _log) = gh_shim();
-
-    Command::cargo_bin("jf")
-        .unwrap()
-        .args(["push", "-b", "feat"])
-        .env("PATH", &path)
-        .current_dir(repo.path())
-        .assert()
-        .success();
-
-    append_synthetic_on_remote(remote.path(), "feat", "external append");
-
-    Command::cargo_bin("jf")
-        .unwrap()
-        .args(["push", "--squash"])
-        .env("PATH", &path)
-        .current_dir(repo.path())
-        .assert()
-        .success();
-
-    let sha = git_rev_parse(remote.path(), "refs/heads/feat");
-    assert_eq!(sha, jj_commit_id(&repo, "@"));
-}
-
-#[test]
-fn test_push_squash_prints_config_append_hint() {
-    // Forcing --squash over a config that resolves to append should warn
-    // that the next plain push will append again
-    let (repo, _remote) = create_jj_repo_with_remote();
-    create_jflow_config_with(
-        repo.path(),
-        r#"
-[github]
-push_style = "squash"
-append_prefixes = ["release/"]
-"#,
-    );
-    std::fs::write(repo.path().join("f.txt"), "v1").unwrap();
-    jj(&repo, &["describe", "-m", "Release v1"]);
-    let (_shim, path, _log) = gh_shim();
-
-    Command::cargo_bin("jf")
-        .unwrap()
-        .args(["push", "--squash", "-b", "release/v1"])
-        .env("PATH", &path)
-        .current_dir(repo.path())
-        .assert()
-        .success()
-        .stdout(predicate::str::contains("still selects append"));
-}
-
-#[test]
-fn test_push_squash_no_hint_for_squash_bookmark() {
-    // No hint when the config would pick squash anyway
-    let (repo, _remote) = create_jj_repo_with_remote();
-    create_jflow_config(repo.path());
-    std::fs::write(repo.path().join("f.txt"), "v1").unwrap();
-    jj(&repo, &["describe", "-m", "Add feature"]);
-    let (_shim, path, _log) = gh_shim();
-
-    Command::cargo_bin("jf")
-        .unwrap()
-        .args(["push", "--squash", "-b", "feat"])
-        .env("PATH", &path)
-        .current_dir(repo.path())
-        .assert()
-        .success()
-        .stdout(predicate::str::contains("still selects append").not());
-}
-
-#[test]
-fn test_push_append_from_config() {
-    // push_style = "append" in config, no flag
-    let (repo, remote) = create_jj_repo_with_remote();
-    create_jflow_config_with(
-        repo.path(),
-        r#"
-[github]
-push_style = "append"
-"#,
-    );
-    std::fs::write(repo.path().join("f.txt"), "v1").unwrap();
-    jj(&repo, &["describe", "-m", "Add feature"]);
-    let (_shim, path, _log) = gh_shim();
-
-    Command::cargo_bin("jf")
-        .unwrap()
-        .args(["push", "-b", "feat"])
-        .env("PATH", &path)
-        .current_dir(repo.path())
-        .assert()
-        .success()
-        .stdout(predicate::str::contains("style: append"));
-
-    assert!(git_ref_exists(remote.path(), "refs/heads/feat"));
 }
 
 #[test]
@@ -889,4 +235,84 @@ fn test_push_bases_pr_on_nearest_bookmarked_ancestor() {
         log.contains("pr create --head feat-b --base feat-a"),
         "the upper PR must target the bookmark below it; gh log:\n{log}"
     );
+}
+
+/// Two bookmarks in the stack are bound into a GitHub stack, bottom first —
+/// `gh stack link` takes them in the order they must merge.
+#[test]
+fn test_push_links_stack_bottom_to_top() {
+    let (repo, _remote) = create_jj_repo_with_remote();
+    create_jflow_config(repo.path());
+
+    std::fs::write(repo.path().join("a.txt"), "a").unwrap();
+    jj(&repo, &["describe", "-m", "Lower change"]);
+    jj(&repo, &["bookmark", "create", "feat-a", "-r", "@"]);
+    jj(&repo, &["new"]);
+    std::fs::write(repo.path().join("b.txt"), "b").unwrap();
+    jj(&repo, &["describe", "-m", "Upper change"]);
+    jj(&repo, &["bookmark", "create", "feat-b", "-r", "@"]);
+
+    let (_shim, path, log) = gh_shim();
+    Command::cargo_bin("jf")
+        .unwrap()
+        .args(["push"])
+        .env("PATH", &path)
+        .current_dir(repo.path())
+        .assert()
+        .success();
+
+    let calls = std::fs::read_to_string(&log).unwrap();
+    assert!(
+        calls.lines().any(|l| l == "stack link feat-a feat-b"),
+        "expected a bottom-to-top stack link, got: {}",
+        calls
+    );
+}
+
+/// A lone bookmark is not a stack, so nothing is linked.
+#[test]
+fn test_push_single_bookmark_is_not_linked() {
+    let (repo, _remote) = create_jj_repo_with_remote();
+    create_jflow_config(repo.path());
+    std::fs::write(repo.path().join("a.txt"), "a").unwrap();
+    jj(&repo, &["describe", "-m", "Only change"]);
+    jj(&repo, &["bookmark", "create", "feat", "-r", "@"]);
+
+    let (_shim, path, log) = gh_shim();
+    Command::cargo_bin("jf")
+        .unwrap()
+        .args(["push"])
+        .env("PATH", &path)
+        .current_dir(repo.path())
+        .assert()
+        .success();
+
+    let calls = std::fs::read_to_string(&log).unwrap();
+    assert!(!calls.contains("stack link"), "got: {}", calls);
+}
+
+/// A repository without stacked PRs enabled reports exit 9. The individually
+/// based pull requests still stand, so the push succeeds and says so.
+#[test]
+fn test_push_survives_stacks_not_enabled() {
+    let (repo, _remote) = create_jj_repo_with_remote();
+    create_jflow_config(repo.path());
+
+    std::fs::write(repo.path().join("a.txt"), "a").unwrap();
+    jj(&repo, &["describe", "-m", "Lower change"]);
+    jj(&repo, &["bookmark", "create", "feat-a", "-r", "@"]);
+    jj(&repo, &["new"]);
+    std::fs::write(repo.path().join("b.txt"), "b").unwrap();
+    jj(&repo, &["describe", "-m", "Upper change"]);
+    jj(&repo, &["bookmark", "create", "feat-b", "-r", "@"]);
+
+    let (_shim, path, _log) = gh_shim_without_stacks();
+    Command::cargo_bin("jf")
+        .unwrap()
+        .args(["push"])
+        .env("PATH", &path)
+        .current_dir(repo.path())
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("not enabled"));
 }

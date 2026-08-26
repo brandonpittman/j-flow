@@ -1,5 +1,5 @@
 use anyhow::{Context, Result};
-use std::io::{self, Write};
+
 use std::process::Command;
 
 use crate::config::Config;
@@ -10,49 +10,72 @@ pub fn run(
     config: &Config,
     revision: Option<&str>,
     bookmark: Option<&str>,
-    force_squash: bool,
-    force_append: bool,
     dry_run: bool,
 ) -> Result<()> {
     let theme = get_theme(&config.display.theme);
     let icons = get_icon_set(&config.display.icons);
     let renderer = Renderer::new(theme, icons);
 
-    // CLI flags force a style for the whole run; otherwise decided
-    // per bookmark (config default + append_prefixes)
-    let forced_append = if force_squash {
-        Some(false)
-    } else if force_append {
-        Some(true)
-    } else {
-        None
-    };
-    let push_style = match forced_append {
-        Some(true) => "append",
-        Some(false) => "squash",
-        None => config.push_style(),
-    };
-
-    // A dry run reports this instead of doing it — nothing about --dry-run
-    // may reach the remote
-    if !dry_run {
-        ensure_primary_exists(config, &renderer)?;
-    }
-
-    // Get the changes to push. Empty changes with no description (like a
-    // fresh working copy) aren't real work — skip them.
     let revset = revision.map(|r| r.to_string()).unwrap_or_else(|| config.stack_revset());
-    let changes: Vec<_> = jj::query_changes(&revset)?
-        .into_iter()
-        .filter(|c| !(c.empty && c.description.trim().is_empty()))
-        .collect();
+    let changes = jj::query_changes(&revset)?;
+    let layers = collect_layers(&changes, bookmark);
 
-    if changes.is_empty() {
-        renderer.info("No changes to push");
+    if layers.is_empty() {
+        renderer.info("No bookmarks to push");
+        println!();
+        println!("Bookmarks are the pull request boundaries. Place one with:");
+        println!("  jj bookmark set <name> -r <change>");
         return Ok(());
     }
 
-    renderer.info(&format!("Found {} change(s) to push (style: {})", changes.len(), push_style));
+    reject_undescribed(&layers, &renderer)?;
+
+    if dry_run {
+        return report_dry_run(&layers, config);
+    }
+
+    ensure_primary_exists(config, &renderer)?;
+    push_bookmarks(&layers)?;
+
+    if !is_gh_available() {
+        renderer.info("gh not found — skipping pull requests");
+        return Ok(());
+    }
+
+    open_missing_prs(&layers, config, &renderer)?;
+    link_stack(&layers, &renderer)?;
+
+    renderer.success("Done!");
+    Ok(())
+}
+
+/// Bottom to top: a base branch must exist before the branch stacked on it.
+fn collect_layers<'a>(changes: &'a [jj::Change], only: Option<&str>) -> Vec<Layer<'a>> {
+    changes
+        .iter()
+        .rev()
+        .filter_map(|change| {
+            let name = change.bookmarks.first()?.clone();
+            Some(Layer { name, change })
+        })
+        .collect();
+
+    if let Some(only) = bookmark {
+        layers.retain(|l| l.name == only);
+    }
+
+    if layers.is_empty() {
+        renderer.info("No bookmarks to push");
+        println!();
+        println!("Bookmarks are the pull request boundaries. Place one with:");
+        println!("  jj bookmark set <name> -r <change>");
+        return Ok(());
+    }
+
+    let undescribed: Vec<&Layer> = layers
+        .iter()
+        .filter(|l| l.change.description.trim().is_empty())
+        .collect();
 
     if dry_run {
         println!("\nDry run - would push:");
@@ -62,106 +85,116 @@ pub fn run(
                 config.remote.primary, config.remote.primary, config.remote.name
             );
         }
-        for change in &changes {
-            let short_id = &change.change_id[..8.min(change.change_id.len())];
-            let desc = change.description.lines().next().unwrap_or("(no description)");
-            let bookmark_info = if change.bookmarks.is_empty() {
-                " [needs bookmark]".to_string()
-            } else {
-                format!(" [{}]", change.bookmarks.join(", "))
-            };
-            println!("  {} {}{}", short_id, desc, bookmark_info);
+        for layer in &layers {
+            let base = get_base_branch_for_change(&layer.change.change_id, config)?;
+            println!("  {} (base: {})", layer.name, base);
         }
         return Ok(());
     }
 
-    // Check for empty descriptions
-    let empty_desc_changes: Vec<_> = changes
-        .iter()
-        .filter(|c| c.description.trim().is_empty())
-        .collect();
-
-    if !empty_desc_changes.is_empty() {
-        renderer.error("Cannot push changes without descriptions:");
-        for change in &empty_desc_changes {
-            let short_id = &change.change_id[..8.min(change.change_id.len())];
-            println!("  {} (no description)", short_id);
-        }
-        println!();
-        renderer.info("Add descriptions with: jj describe -r <change-id> -m \"Description\"");
-        anyhow::bail!("Changes must have descriptions before pushing");
+    renderer.error("Cannot push bookmarks whose change has no description:");
+    for layer in &undescribed {
+        println!("  {}", layer.name);
     }
+    println!();
+    renderer.info("Describe it with: jj describe -r <change-id> -m \"Description\"");
+    anyhow::bail!("Changes must have descriptions before pushing")
+}
 
-    // Process each change bottom-up so parent branches/PRs exist on the
-    // remote before their children reference them
-    for change in changes.iter().rev() {
-        let short_id = &change.change_id[..8.min(change.change_id.len())];
-        let desc = change.description.lines().next().unwrap_or("(no description)");
+fn report_dry_run(layers: &[Layer], config: &Config) -> Result<()> {
+    println!("\nDry run - would push:");
+    if !primary_exists_on_remote(config) {
+        println!(
+            "  {} (created first — no {} on {})",
+            config.remote.primary, config.remote.primary, config.remote.name
+        );
+    }
+    for layer in layers {
+        let base = get_base_branch_for_change(&layer.change.change_id, config)?;
+        println!("  {} (base: {})", layer.name, base);
+    }
+    Ok(())
+}
 
-        // Check if change has a bookmark
-        let change_bookmark = if !change.bookmarks.is_empty() {
-            change.bookmarks[0].clone()
-        } else if let Some(provided_bookmark) = bookmark {
-            // Use provided bookmark (only makes sense for single change)
-            let full_name = format!("{}{}", config.bookmarks.prefix, provided_bookmark);
-            renderer.info(&format!("Creating bookmark '{}' at {}", full_name, short_id));
-            jj::create_bookmark(&full_name, &change.change_id)?;
-            full_name
-        } else {
-            // Prompt for bookmark name
-            let bookmark_name = prompt_bookmark_name(short_id, desc)?;
-            if bookmark_name.is_empty() {
-                renderer.info(&format!("Skipping {} (no bookmark provided)", short_id));
-                continue;
-            }
-            let full_name = format!("{}{}", config.bookmarks.prefix, bookmark_name);
-            renderer.info(&format!("Creating bookmark '{}' at {}", full_name, short_id));
-            jj::create_bookmark(&full_name, &change.change_id)?;
-            full_name
-        };
+/// One call: jj reports each bookmark as an add, a fast-forward or a sideways
+/// move, and refuses any whose remote moved since the last fetch.
+fn push_bookmarks(layers: &[Layer]) -> Result<()> {
+    let mut args = vec!["git", "push"];
+    for layer in layers {
+        args.push("--bookmark");
+        args.push(&layer.name);
+    }
+    jj::run_jj(&args)?;
+    Ok(())
+}
 
-        // Push the bookmark
-        let append =
-            forced_append.unwrap_or_else(|| config.append_style_for(&change_bookmark));
-        let style = if append { "append" } else { "squash" };
-        renderer.info(&format!("Pushing {} (style: {})...", change_bookmark, style));
-        if append {
-            push_bookmark_append(&change_bookmark, change, config, &renderer)?;
-        } else {
-            push_bookmark(&change_bookmark, &change.change_id, &config.remote.name)?;
-            if forced_append == Some(false) && config.append_style_for(&change_bookmark) {
-                renderer.info(&format!(
-                    "note: config still selects append for '{}'; the next plain `jf push` will append again — edit .jflow.toml to keep squash",
-                    change_bookmark
-                ));
-            }
-        }
-
-        // Check if PR exists, create if not
-        if is_gh_available() {
-            match get_pr_for_branch(&change_bookmark)? {
-                Some(pr_url) => {
-                    renderer.info(&format!("PR exists: {}", pr_url));
-                }
-                None => {
-                    renderer.info("Creating pull request...");
-                    let pr_title = desc;
-                    let pr_body = if config.github.stack_context {
-                        create_pr_body_with_stack(change, config)?
-                    } else {
-                        change.description.clone()
-                    };
-
-                    // Determine base branch (parent's bookmark or trunk)
-                    let base = get_base_branch_for_change(&change.change_id, config)?;
-                    create_github_pr(&change_bookmark, &base, pr_title, &pr_body)?;
-                    renderer.success("Pull request created!");
-                }
+fn open_missing_prs(layers: &[Layer], config: &Config, renderer: &Renderer) -> Result<()> {
+    for layer in layers {
+        match get_pr_for_branch(&layer.name)? {
+            Some(pr_url) => renderer.info(&format!("PR exists: {}", pr_url)),
+            None => {
+                let body = if config.github.stack_context {
+                    create_pr_body_with_stack(layer.change, config)?
+                } else {
+                    layer.change.description.clone()
+                };
+                let base = get_base_branch_for_change(&layer.change.change_id, config)?;
+                create_github_pr(&layer.name, &base, layer.title(), &body)?;
+                renderer.success(&format!("Opened PR for {}", layer.name));
             }
         }
     }
+
+    link_stack(&layers, &renderer)?;
 
     renderer.success("Done!");
+    Ok(())
+}
+
+/// One bookmark and the change carrying it — a single pull request in the stack.
+struct Layer<'a> {
+    name: String,
+    change: &'a jj::Change,
+}
+
+impl Layer<'_> {
+    fn title(&self) -> &str {
+        self.change.description.lines().next().unwrap_or("(no description)")
+    }
+}
+
+/// Exit code gh-stack uses for a repository without stacked pull requests enabled
+const STACKS_UNAVAILABLE: i32 = 9;
+
+/// Bind the pushed branches into a GitHub stack. `gh stack link` keeps no local
+/// tracking state, which is why it is the entry point for a jj-managed repo.
+fn link_stack(layers: &[Layer], renderer: &Renderer) -> Result<()> {
+    if layers.len() < 2 {
+        return Ok(());
+    }
+
+    let output = Command::new("gh")
+        .arg("stack")
+        .arg("link")
+        .args(layers.iter().map(|l| l.name.as_str()))
+        .output()
+        .context("Failed to run gh stack link")?;
+
+    if output.status.success() {
+        renderer.success(&format!("Linked {} PRs into a stack", layers.len()));
+        return Ok(());
+    }
+
+    if output.status.code() == Some(STACKS_UNAVAILABLE) {
+        renderer.info("Stacked pull requests are not enabled on this repository");
+        renderer.info("The PRs are still chained by base branch");
+        return Ok(());
+    }
+
+    renderer.error(&format!(
+        "gh stack link failed: {}",
+        String::from_utf8_lossy(&output.stderr).trim()
+    ));
     Ok(())
 }
 
@@ -258,176 +291,6 @@ fn ensure_primary_exists(config: &Config, renderer: &Renderer) -> Result<()> {
     Ok(())
 }
 
-fn prompt_bookmark_name(change_id: &str, description: &str) -> Result<String> {
-    print!("Bookmark name for {} ({}) [skip]: ", change_id, description);
-    io::stdout().flush()?;
-
-    let mut input = String::new();
-    io::stdin().read_line(&mut input)?;
-
-    Ok(input.trim().to_string())
-}
-
-/// Append-style push: instead of force-moving the remote branch to the
-/// rewritten commit (which destroys reviewers' context on GitHub), stack a
-/// synthetic commit with the change's current tree on top of the existing
-/// remote branch head. The remote branch only ever moves forward.
-///
-/// The local jj bookmark stays on the change; the remote branch history is
-/// managed independently via git plumbing against jj's backing git repo.
-fn push_bookmark_append(
-    bookmark: &str,
-    change: &jj::Change,
-    config: &Config,
-    renderer: &Renderer,
-) -> Result<()> {
-    let remote = &config.remote.name;
-    let short_id = &change.change_id[..8.min(change.change_id.len())];
-
-    // Resolve the change to its current git commit and tree
-    let commit_id = jj::run_jj(&["log", "-r", short_id, "--no-graph", "-T", "commit_id"])?
-        .trim()
-        .to_string();
-    let tree = jj::run_git(&["rev-parse", &format!("{}^{{tree}}", commit_id)])?
-        .trim()
-        .to_string();
-
-    // Current remote head for this branch, if any
-    let branch_ref = format!("refs/heads/{}", bookmark);
-    let ls = jj::run_git(&["ls-remote", remote, &branch_ref])?;
-    let remote_head = ls.split_whitespace().next().map(|s| s.to_string());
-
-    let parent = match remote_head {
-        Some(head) => {
-            // Make sure we have the remote head object locally
-            let _ = jj::run_git(&["fetch", remote, &branch_ref]);
-            let remote_tree = jj::run_git(&["rev-parse", &format!("{}^{{tree}}", head)])?
-                .trim()
-                .to_string();
-            if remote_tree == tree {
-                renderer.info(&format!("{} is up to date", bookmark));
-                return Ok(());
-            }
-            head
-        }
-        None => append_base_for_new_branch(short_id, config)?,
-    };
-
-    // Build the synthetic commit with jj's user identity
-    let user_name = jj::run_jj(&["config", "get", "user.name"])?.trim().to_string();
-    let user_email = jj::run_jj(&["config", "get", "user.email"])?.trim().to_string();
-    let message = change.description.lines().next().unwrap_or("Update").to_string();
-
-    let synthetic = jj::run_git(&[
-        "-c",
-        &format!("user.name={}", user_name),
-        "-c",
-        &format!("user.email={}", user_email),
-        "commit-tree",
-        &tree,
-        "-p",
-        &parent,
-        "-m",
-        &message,
-    ])?
-    .trim()
-    .to_string();
-
-    // Fast-forward the remote branch to the synthetic commit
-    jj::run_git(&["push", remote, &format!("{}:{}", synthetic, branch_ref)])?;
-
-    Ok(())
-}
-
-/// Base commit for a brand-new append branch: the parent change's remote
-/// branch head if it has one (keeps stacked PR diffs clean), otherwise the
-/// parent change's own commit.
-fn append_base_for_new_branch(short_id: &str, config: &Config) -> Result<String> {
-    for bookmark in nearest_bookmarked_ancestor(short_id)? {
-        let ls = jj::run_git(&[
-            "ls-remote",
-            &config.remote.name,
-            &format!("refs/heads/{}", bookmark),
-        ])?;
-        if let Some(head) = ls.split_whitespace().next() {
-            let _ = jj::run_git(&["fetch", &config.remote.name, &format!("refs/heads/{}", bookmark)]);
-            return Ok(head.to_string());
-        }
-    }
-
-    // No pushed ancestor branch — use the parent change's commit directly
-    let parent_commit = jj::run_jj(&[
-        "log",
-        "-r",
-        &format!("{}-", short_id),
-        "--no-graph",
-        "-T",
-        "commit_id",
-        "--limit",
-        "1",
-    ])?;
-    Ok(parent_commit.trim().to_string())
-}
-
-fn push_bookmark(bookmark: &str, change_id: &str, remote: &str) -> Result<()> {
-    // First, ensure the bookmark is tracked on the remote
-    // This is needed for new bookmarks
-    let track_ref = format!("{}@{}", bookmark, remote);
-    let _ = jj::run_jj(&["bookmark", "track", &track_ref]);
-    // Ignore errors - bookmark might already be tracked or not exist on remote yet
-
-    // Push the bookmark
-    let args = vec!["git", "push", "--bookmark", bookmark];
-    match jj::run_jj(&args) {
-        // jj's push is a no-op when its recorded remote position already
-        // matches the local bookmark — but append pushes move the remote
-        // via raw git, so that record can be stale and the "successful"
-        // push leaves the synthetic head in place. Verify the remote
-        // actually points at the change.
-        Ok(_) if remote_head_is_change(bookmark, change_id, remote) => Ok(()),
-        Ok(_) => resync_and_push(bookmark, change_id, remote, &args),
-        // Tracking a diverged remote (e.g. after append pushes) conflicts
-        // the bookmark; a remote moved behind jj's back fails the push's
-        // lease check. Both are recoverable the same way.
-        Err(e) if is_recoverable_push_error(&e) => {
-            resync_and_push(bookmark, change_id, remote, &args)
-        }
-        Err(e) => Err(e),
-    }
-}
-
-/// Whether the remote branch head is the change's current commit.
-/// Inspection failures return true — don't force-push on flaky evidence.
-fn remote_head_is_change(bookmark: &str, change_id: &str, remote: &str) -> bool {
-    let commit = match jj::run_jj(&["log", "-r", change_id, "--no-graph", "-T", "commit_id"]) {
-        Ok(c) => c.trim().to_string(),
-        Err(_) => return true,
-    };
-    let branch_ref = format!("refs/heads/{}", bookmark);
-    match jj::run_git(&["ls-remote", remote, &branch_ref]) {
-        Ok(ls) => ls.split_whitespace().next().map(|h| h == commit).unwrap_or(false),
-        Err(_) => true,
-    }
-}
-
-fn is_recoverable_push_error(e: &anyhow::Error) -> bool {
-    let msg = e.to_string();
-    msg.contains("is conflicted")
-        || msg.contains("unexpectedly moved")
-        || msg.contains("stale info")
-}
-
-/// Squash semantics: the branch is the change. Sync jj's view of the
-/// remote, pin the bookmark to the change, and push again.
-fn resync_and_push(bookmark: &str, change_id: &str, remote: &str, args: &[&str]) -> Result<()> {
-    let _ = jj::run_jj(&["git", "fetch", "--remote", remote]);
-    // The fetch may have fast-forwarded the bookmark onto a synthetic
-    // append commit — moving back to the change is the point, so allow it
-    jj::run_jj(&["bookmark", "set", bookmark, "-r", change_id, "--allow-backwards"])?;
-    jj::run_jj(args)?;
-    Ok(())
-}
-
 fn is_gh_available() -> bool {
     Command::new("gh")
         .arg("--version")
@@ -517,7 +380,7 @@ fn create_pr_body_with_stack(change: &jj::Change, config: &Config) -> Result<Str
 
     // Get stack to find related changes
     let revset = config.stack_revset();
-    let stack = jj::get_stack(&revset, &config.remote.name, |b| config.append_style_for(b))?;
+    let stack = jj::get_stack(&revset, &config.remote.name)?;
 
     // Find this change's position in stack
     let mut found_current = false;

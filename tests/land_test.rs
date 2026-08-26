@@ -14,11 +14,12 @@ fn setup_pushed_stack() -> (tempfile::TempDir, tempfile::TempDir, String) {
     create_jflow_config(repo.path());
     std::fs::write(repo.path().join("feature.txt"), "v1").unwrap();
     jj(&repo, &["describe", "-m", "Add feature"]);
+    jj(&repo, &["bookmark", "create", "feat", "-r", "@"]);
 
     let (_shim, path, _log) = gh_shim();
     Command::cargo_bin("jf")
         .unwrap()
-        .args(["push", "-b", "feat"])
+        .args(["push"])
         .env("PATH", &path)
         .current_dir(repo.path())
         .assert()
