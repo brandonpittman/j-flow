@@ -862,3 +862,31 @@ fn test_push_dry_run_touches_no_remote() {
         0
     );
 }
+
+#[test]
+fn test_push_bases_pr_on_nearest_bookmarked_ancestor() {
+    // An unbookmarked change is carried by the PR above it, so the base is
+    // the bookmark below it — not the trunk
+    let (repo, _remote) = create_jj_repo_with_remote();
+    create_jflow_config(repo.path());
+    jj(&repo, &["describe", "-m", "Feature A"]);
+    jj(&repo, &["bookmark", "create", "feat-a", "-r", "@"]);
+    jj(&repo, &["new", "-m", "Groundwork for B"]);
+    jj(&repo, &["new", "-m", "Feature B"]);
+    jj(&repo, &["bookmark", "create", "feat-b", "-r", "@"]);
+    let (_shim, path, log) = gh_shim();
+
+    Command::cargo_bin("jf")
+        .unwrap()
+        .args(["push"])
+        .env("PATH", &path)
+        .current_dir(repo.path())
+        .assert()
+        .success();
+
+    let log = std::fs::read_to_string(log).unwrap();
+    assert!(
+        log.contains("pr create --head feat-b --base feat-a"),
+        "the upper PR must target the bookmark below it; gh log:\n{log}"
+    );
+}

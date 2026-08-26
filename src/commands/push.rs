@@ -343,19 +343,7 @@ fn push_bookmark_append(
 /// branch head if it has one (keeps stacked PR diffs clean), otherwise the
 /// parent change's own commit.
 fn append_base_for_new_branch(short_id: &str, config: &Config) -> Result<String> {
-    let parent_bookmarks = jj::run_jj(&[
-        "log",
-        "-r",
-        &format!("{}-", short_id),
-        "--no-graph",
-        "-T",
-        "bookmarks",
-    ])?;
-
-    for bookmark in parent_bookmarks.split_whitespace() {
-        if bookmark.contains('@') {
-            continue;
-        }
+    for bookmark in nearest_bookmarked_ancestor(short_id)? {
         let ls = jj::run_git(&[
             "ls-remote",
             &config.remote.name,
@@ -367,7 +355,7 @@ fn append_base_for_new_branch(short_id: &str, config: &Config) -> Result<String>
         }
     }
 
-    // No pushed parent branch — use the parent change's commit directly
+    // No pushed ancestor branch — use the parent change's commit directly
     let parent_commit = jj::run_jj(&[
         "log",
         "-r",
@@ -462,30 +450,37 @@ fn get_pr_for_branch(branch: &str) -> Result<Option<String>> {
     Ok(None)
 }
 
-fn get_base_branch_for_change(change_id: &str, config: &Config) -> Result<String> {
-    // Get parent of this change
-    // Use short ID (first 8 chars) with `-` suffix for parent
-    let short_id = &change_id[..8.min(change_id.len())];
-    let parent_output = jj::run_jj(&[
+/// Local bookmarks on the closest ancestor carrying any. A change without a
+/// bookmark is carried by the PR above it, so the base is found by walking
+/// past such changes rather than by reading the immediate parent.
+fn nearest_bookmarked_ancestor(short_id: &str) -> Result<Vec<String>> {
+    let output = jj::run_jj(&[
         "log",
-        "-r", &format!("{}-", short_id),
-        "-T", "bookmarks",
+        "-r",
+        &format!("heads(::{}- & bookmarks())", short_id),
+        "-T",
+        r#"bookmarks ++ "\n""#,
         "--no-graph",
+        "--limit",
+        "1",
     ])?;
 
-    // If parent has a bookmark, use it as base
-    let parent_bookmark = parent_output.trim();
-    if !parent_bookmark.is_empty() {
-        // Parse first bookmark (they're space-separated)
-        if let Some(bookmark) = parent_bookmark.split_whitespace().next() {
-            // Filter out remote-tracking bookmarks
-            if !bookmark.contains('@') {
-                return Ok(bookmark.to_string());
-            }
-        }
+    Ok(output
+        .split_whitespace()
+        // jj marks a bookmark out of sync with its remote with a trailing '*'
+        .map(|b| b.trim_end_matches('*'))
+        .filter(|b| !b.is_empty() && !b.contains('@'))
+        .map(|b| b.to_string())
+        .collect())
+}
+
+fn get_base_branch_for_change(change_id: &str, config: &Config) -> Result<String> {
+    let short_id = &change_id[..8.min(change_id.len())];
+
+    if let Some(bookmark) = nearest_bookmarked_ancestor(short_id)?.into_iter().next() {
+        return Ok(bookmark);
     }
 
-    // Otherwise use primary branch
     Ok(config.remote.primary.clone())
 }
 
