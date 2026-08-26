@@ -190,6 +190,41 @@ pub fn gh_shim() -> (TempDir, String, PathBuf) {
     gh_shim_with_merged(&[])
 }
 
+/// Like `gh_shim`, but `gh stack link` reports exit code 9 — the code
+/// gh-stack uses for a repository without stacked pull requests enabled.
+pub fn gh_shim_without_stacks() -> (TempDir, String, PathBuf) {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = tempdir().unwrap();
+    let log = dir.path().join("gh.log");
+    let script = format!(
+        r#"#!/bin/sh
+echo "$@" >> "{log}"
+case "$1" in
+  --version) echo "gh version 2.0.0"; exit 0 ;;
+  stack) exit 9 ;;
+  pr)
+    case "$2" in
+      view) exit 1 ;;
+      create) echo "https://github.com/example/repo/pull/1"; exit 0 ;;
+    esac ;;
+esac
+exit 0
+"#,
+        log = log.display()
+    );
+    let gh = dir.path().join("gh");
+    fs::write(&gh, script).unwrap();
+    fs::set_permissions(&gh, fs::Permissions::from_mode(0o755)).unwrap();
+
+    let path = format!(
+        "{}:{}",
+        dir.path().display(),
+        std::env::var("PATH").unwrap()
+    );
+    (dir, path, log)
+}
+
 /// Like `gh_shim`, but `gh pr view <branch> --json state` reports MERGED
 /// for the given branches (any other branch exits 1, i.e. no PR).
 pub fn gh_shim_with_merged(merged: &[&str]) -> (TempDir, String, PathBuf) {

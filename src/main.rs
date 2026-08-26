@@ -42,17 +42,9 @@ enum Commands {
         #[arg(short, long)]
         revision: Option<String>,
 
-        /// Bookmark name for the change (required for new PRs)
+        /// Push only this bookmark
         #[arg(short, long)]
         bookmark: Option<String>,
-
-        /// Force squash-style push (override config)
-        #[arg(long)]
-        squash: bool,
-
-        /// Force append-style push (override config)
-        #[arg(long)]
-        append: bool,
 
         /// Dry run - show what would be done
         #[arg(short = 'n', long)]
@@ -94,19 +86,8 @@ fn main() -> Result<()> {
                 Commands::Push {
                     revision,
                     bookmark,
-                    squash,
-                    append,
                     dry_run,
-                } => {
-                    commands::push::run(
-                        &config,
-                        revision.as_deref(),
-                        bookmark.as_deref(),
-                        squash,
-                        append,
-                        dry_run,
-                    )?
-                }
+                } => commands::push::run(&config, revision.as_deref(), bookmark.as_deref(), dry_run)?,
                 Commands::Land { bookmark, dry_run } => {
                     commands::land::run(&config, bookmark.as_deref(), dry_run)?
                 }

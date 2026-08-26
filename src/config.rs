@@ -12,9 +12,6 @@ pub struct Config {
 
     #[serde(default)]
     pub display: DisplayConfig,
-
-    #[serde(default)]
-    pub bookmarks: BookmarkConfig,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -31,12 +28,6 @@ pub struct RemoteConfig {
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct GitHubConfig {
-    /// Push style: "squash" (force-push) or "append" (incremental commits).
-    /// None means "not set in this file" so merging can tell an explicit
-    /// "squash" apart from an omitted value. Read via Config::push_style().
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub push_style: Option<String>,
-
     /// Merge style: "squash", "merge", or "rebase"
     #[serde(default = "default_merge_style")]
     pub merge_style: String,
@@ -44,11 +35,6 @@ pub struct GitHubConfig {
     /// Add stack context to PR descriptions
     #[serde(default = "default_true")]
     pub stack_context: bool,
-
-    /// Bookmark-name prefixes that always push append-style,
-    /// overriding push_style (matched against the final bookmark name)
-    #[serde(default)]
-    pub append_prefixes: Vec<String>,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -64,13 +50,6 @@ pub struct DisplayConfig {
     /// Icons: unicode, ascii
     #[serde(default = "default_icons")]
     pub icons: String,
-}
-
-#[derive(Debug, Clone, Default, Deserialize, Serialize)]
-pub struct BookmarkConfig {
-    /// Prefix for bookmarks (e.g., "" or "jf/")
-    #[serde(default)]
-    pub prefix: String,
 }
 
 // Default values
@@ -110,10 +89,8 @@ impl Default for RemoteConfig {
 impl Default for GitHubConfig {
     fn default() -> Self {
         Self {
-            push_style: None,
             merge_style: default_merge_style(),
             stack_context: true,
-            append_prefixes: Vec::new(),
         }
     }
 }
@@ -201,7 +178,6 @@ impl Config {
                 },
             },
             github: GitHubConfig {
-                push_style: overlay.github.push_style.or(base.github.push_style),
                 merge_style: if overlay.github.merge_style != default_merge_style() {
                     overlay.github.merge_style
                 } else {
@@ -210,11 +186,6 @@ impl Config {
                 // For booleans, we can't easily detect "not set" vs "set to default"
                 // So overlay always wins for these
                 stack_context: overlay.github.stack_context,
-                append_prefixes: if !overlay.github.append_prefixes.is_empty() {
-                    overlay.github.append_prefixes
-                } else {
-                    base.github.append_prefixes
-                },
             },
             display: DisplayConfig {
                 theme: if overlay.display.theme != default_theme() {
@@ -229,13 +200,6 @@ impl Config {
                     base.display.icons
                 },
             },
-            bookmarks: BookmarkConfig {
-                prefix: if !overlay.bookmarks.prefix.is_empty() {
-                    overlay.bookmarks.prefix
-                } else {
-                    base.bookmarks.prefix
-                },
-            },
         }
     }
 
@@ -244,24 +208,6 @@ impl Config {
     pub fn stack_revset(&self) -> String {
         let primary_ref = self.resolve_primary_ref();
         format!("::@ ~ ::{}", primary_ref)
-    }
-
-    /// Effective push style, defaulting to "squash" when not configured
-    pub fn push_style(&self) -> &str {
-        self.github.push_style.as_deref().unwrap_or("squash")
-    }
-
-    /// Whether the configured push style is append (remote branch history
-    /// is synthetic; sync is judged by tree, not commit)
-    pub fn append_style(&self) -> bool {
-        self.push_style() == "append"
-    }
-
-    /// Whether pushes of this bookmark use append style: true when the
-    /// default style is append, or the bookmark matches an append prefix
-    pub fn append_style_for(&self, bookmark: &str) -> bool {
-        self.append_style()
-            || self.github.append_prefixes.iter().any(|p| bookmark.starts_with(p.as_str()))
     }
 
     /// Get primary branch reference (e.g., "main@origin")
@@ -320,13 +266,11 @@ mod tests {
         let config = Config::default();
         assert_eq!(config.remote.name, "origin");
         assert_eq!(config.remote.primary, "main");
-        assert_eq!(config.push_style(), "squash");
         assert_eq!(config.github.merge_style, "squash");
         assert!(config.github.stack_context);
         assert_eq!(config.display.theme, "catppuccin");
         assert_eq!(config.display.icons, "unicode");
         assert!(!config.display.show_commit_ids);
-        assert_eq!(config.bookmarks.prefix, "");
     }
 
     #[test]
@@ -339,7 +283,6 @@ primary = "master"
         assert_eq!(config.remote.primary, "master");
         // Other fields should use defaults
         assert_eq!(config.remote.name, "origin");
-        assert_eq!(config.push_style(), "squash");
     }
 
     #[test]
@@ -361,7 +304,6 @@ name = "upstream"
 primary = "develop"
 
 [github]
-push_style = "append"
 merge_style = "rebase"
 stack_context = false
 
@@ -370,19 +312,15 @@ theme = "nord"
 icons = "ascii"
 show_commit_ids = true
 
-[bookmarks]
-prefix = "jf/"
 "#;
         let config = Config::from_toml(toml).unwrap();
         assert_eq!(config.remote.name, "upstream");
         assert_eq!(config.remote.primary, "develop");
-        assert_eq!(config.push_style(), "append");
         assert_eq!(config.github.merge_style, "rebase");
         assert!(!config.github.stack_context);
         assert_eq!(config.display.theme, "nord");
         assert_eq!(config.display.icons, "ascii");
         assert!(config.display.show_commit_ids);
-        assert_eq!(config.bookmarks.prefix, "jf/");
     }
 
     #[test]
@@ -398,11 +336,9 @@ prefix = "jf/"
     fn test_parse_partial_sections() {
         let toml = r#"
 [github]
-push_style = "append"
 "#;
         let config = Config::from_toml(toml).unwrap();
         // Specified value
-        assert_eq!(config.push_style(), "append");
         // Defaults for unspecified fields in same section
         assert_eq!(config.github.merge_style, "squash");
         assert!(config.github.stack_context);
@@ -424,7 +360,6 @@ push_style = "append"
         let deserialized = Config::from_toml(&serialized).unwrap();
         assert_eq!(config.remote.name, deserialized.remote.name);
         assert_eq!(config.remote.primary, deserialized.remote.primary);
-        assert_eq!(config.push_style(), deserialized.push_style());
     }
 
     // Note: Tests that change current directory are run serially to avoid conflicts.
@@ -515,22 +450,19 @@ unknown_field = "ignored"
 primary = "主要"
 name = "origen"
 
-[bookmarks]
-prefix = "功能/"
 "#;
         let config = Config::from_toml(toml).unwrap();
         assert_eq!(config.remote.primary, "主要");
-        assert_eq!(config.bookmarks.prefix, "功能/");
     }
 
     #[test]
-    fn test_config_special_chars_in_prefix() {
+    fn test_config_special_chars_in_primary() {
         let toml = r#"
-[bookmarks]
-prefix = "jf-test_prefix/"
+[remote]
+primary = "功能/主"
 "#;
         let config = Config::from_toml(toml).unwrap();
-        assert_eq!(config.bookmarks.prefix, "jf-test_prefix/");
+        assert_eq!(config.remote.primary, "功能/主");
     }
 
     #[test]
@@ -540,13 +472,10 @@ prefix = "jf-test_prefix/"
 primary = ""
 name = ""
 
-[bookmarks]
-prefix = ""
 "#;
         let config = Config::from_toml(toml).unwrap();
         assert_eq!(config.remote.primary, "");
         assert_eq!(config.remote.name, "");
-        assert_eq!(config.bookmarks.prefix, "");
     }
 
     #[test]
@@ -645,103 +574,24 @@ primary = "{}"
     #[test]
     fn test_config_multiline_string() {
         let toml = r#"
-[bookmarks]
-prefix = """
-jf/
+[remote]
+primary = """
+main
 """
 "#;
         let config = Config::from_toml(toml).unwrap();
         // Multiline strings include the newlines
-        assert!(config.bookmarks.prefix.contains("jf/"));
+        assert_eq!(config.remote.primary, "main\n");
     }
 
     #[test]
     fn test_config_escaped_characters() {
         let toml = r#"
-[bookmarks]
-prefix = "jf\\test"
+[remote]
+primary = "release\\test"
 "#;
         let config = Config::from_toml(toml).unwrap();
-        assert_eq!(config.bookmarks.prefix, "jf\\test");
-    }
-
-    #[test]
-    fn test_default_append_prefixes_empty() {
-        let config = Config::default();
-        assert!(config.github.append_prefixes.is_empty());
-    }
-
-    #[test]
-    fn test_parse_append_prefixes() {
-        let toml = r#"
-[github]
-push_style = "squash"
-append_prefixes = ["release/", "task/"]
-"#;
-        let config = Config::from_toml(toml).unwrap();
-        assert_eq!(config.github.append_prefixes, vec!["release/", "task/"]);
-    }
-
-    #[test]
-    fn test_append_style_for() {
-        let mut config = Config::default();
-        config.github.append_prefixes = vec!["release/".to_string(), "task/".to_string()];
-
-        // squash default: prefix match forces append
-        assert!(config.append_style_for("release/v1"));
-        assert!(config.append_style_for("task/foo"));
-        // non-match uses default (squash)
-        assert!(!config.append_style_for("feature/x"));
-        // prefix must match start, not middle
-        assert!(!config.append_style_for("my-release/v1"));
-
-        // append default: always append
-        config.github.push_style = Some("append".to_string());
-        assert!(config.append_style_for("feature/x"));
-    }
-
-    #[test]
-    fn test_merge_append_prefixes() {
-        let mut base = Config::default();
-        base.github.append_prefixes = vec!["release/".to_string()];
-
-        // overlay nonempty replaces base
-        let mut overlay = Config::default();
-        overlay.github.append_prefixes = vec!["task/".to_string()];
-        let merged = Config::merge(base.clone(), overlay);
-        assert_eq!(merged.github.append_prefixes, vec!["task/"]);
-
-        // overlay empty keeps base
-        let overlay = Config::default();
-        let merged = Config::merge(base, overlay);
-        assert_eq!(merged.github.append_prefixes, vec!["release/"]);
-    }
-
-    #[test]
-    fn test_merge_local_squash_overrides_global_append() {
-        let mut base = Config::default();
-        base.github.push_style = Some("append".to_string());
-
-        // Explicit "squash" in overlay must win, even though it's the default value
-        let overlay = Config::from_toml(
-            r#"
-[github]
-push_style = "squash"
-"#,
-        )
-        .unwrap();
-        let merged = Config::merge(base, overlay);
-        assert_eq!(merged.push_style(), "squash");
-    }
-
-    #[test]
-    fn test_merge_absent_push_style_keeps_base() {
-        let mut base = Config::default();
-        base.github.push_style = Some("append".to_string());
-
-        let overlay = Config::from_toml("").unwrap();
-        let merged = Config::merge(base, overlay);
-        assert_eq!(merged.push_style(), "append");
+        assert_eq!(config.remote.primary, r"release\test");
     }
 
     #[test]

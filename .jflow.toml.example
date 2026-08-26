@@ -11,14 +11,6 @@ name = "origin"
 primary = "main"
 
 [github]
-# Push style: "squash" (force-push) or "append" (incremental commits)
-push_style = "squash"
-
-# Bookmark prefixes that always push append-style, overriding push_style.
-# Matched against the final bookmark name (with [bookmarks] prefix applied,
-# so with prefix = "jf/" a pattern "release/" won't match "jf/release/x").
-# append_prefixes = ["release/", "task/"]
-
 # Merge style: "squash", "merge", or "rebase"
 merge_style = "squash"
 
@@ -34,8 +26,3 @@ icons = "unicode"
 
 # Show git commit hashes alongside change IDs
 show_commit_ids = false
-
-[bookmarks]
-# Prefix for auto-created bookmarks
-# Example: "jf/" creates bookmarks like "jf/my-feature"
-prefix = ""
