@@ -316,3 +316,29 @@ fn test_push_survives_stacks_not_enabled() {
         .success()
         .stdout(predicate::str::contains("not enabled"));
 }
+
+/// jj leaves an empty working-copy commit behind after a push; the next
+/// `jj new` buries it under real work, where it blocks the whole range.
+/// The report must name the bookmark it blocks, not just a commit id.
+#[test]
+fn test_push_names_the_undescribed_commit_blocking_the_range() {
+    let (repo, _remote) = create_jj_repo_with_remote();
+    create_jflow_config(repo.path());
+
+    jj(&repo, &["new"]); // empty, undescribed — the leftover
+    jj(&repo, &["new"]);
+    std::fs::write(repo.path().join("real.txt"), "v1").unwrap();
+    jj(&repo, &["describe", "-m", "Real work"]);
+    jj(&repo, &["bookmark", "create", "feat", "-r", "@"]);
+
+    let (_shim, path, _log) = gh_shim();
+    Command::cargo_bin("jf")
+        .unwrap()
+        .args(["push"])
+        .env("PATH", &path)
+        .current_dir(repo.path())
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("feat"))
+        .stderr(predicate::str::contains("jj abandon"));
+}

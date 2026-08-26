@@ -29,6 +29,7 @@ pub fn run(
     }
 
     reject_undescribed(&layers, &renderer)?;
+    reject_undescribed_in_range(&layers, config)?;
 
     if dry_run {
         return report_dry_run(&layers, config);
@@ -80,6 +81,59 @@ fn reject_undescribed(layers: &[Layer], renderer: &Renderer) -> Result<()> {
     println!();
     renderer.info("Describe it with: jj describe -r <change-id> -m \"Description\"");
     anyhow::bail!("Changes must have descriptions before pushing")
+}
+
+/// jj carries every commit from the remote's position up to the bookmark, so
+/// an undescribed commit anywhere beneath one stops the push. jj names only the
+/// commit, which leaves the bookmark it blocks — and the way out — to guesswork.
+fn reject_undescribed_in_range(layers: &[Layer], config: &Config) -> Result<()> {
+    let trunk = config.trunk_ref();
+    let mut blockers: Vec<(String, String, bool)> = Vec::new();
+
+    for layer in layers {
+        let revset = format!("({}..{}) & description(exact:\"\")", trunk, layer.name);
+        let found = jj::run_jj(&[
+            "log",
+            "-r",
+            &revset,
+            "--no-graph",
+            "-T",
+            "commit_id.short() ++ \" \" ++ if(empty, \"empty\", \"nonempty\") ++ \"\\n\"",
+        ])
+        .unwrap_or_default();
+
+        for line in found.lines() {
+            let mut parts = line.split_whitespace();
+            let (Some(id), Some(kind)) = (parts.next(), parts.next()) else {
+                continue;
+            };
+            if blockers.iter().any(|(_, seen, _)| seen == id) {
+                continue;
+            }
+            blockers.push((layer.name.clone(), id.to_string(), kind == "empty"));
+        }
+    }
+
+    if blockers.is_empty() {
+        return Ok(());
+    }
+
+    let mut message = String::from("Cannot push: undescribed commits in the range\n");
+    for (bookmark, id, is_empty) in &blockers {
+        let remedy = if *is_empty {
+            format!("jj abandon {}", id)
+        } else {
+            format!("jj describe -r {} -m \"...\"", id)
+        };
+        message.push_str(&format!(
+            "  {} blocks {} — {}\n",
+            id,
+            bookmark,
+            remedy
+        ));
+    }
+
+    anyhow::bail!(message.trim_end().to_string())
 }
 
 fn report_dry_run(layers: &[Layer], config: &Config) -> Result<()> {
