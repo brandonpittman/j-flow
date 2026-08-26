@@ -52,8 +52,8 @@ enum Commands {
     },
 
     /// Clean up after PRs are merged
-    Land {
-        /// Specific bookmark to land (default: auto-detect merged)
+    Prune {
+        /// Specific bookmark to prune (default: auto-detect merged)
         bookmark: Option<String>,
 
         /// Dry run - show what would be done
@@ -88,8 +88,8 @@ fn main() -> Result<()> {
                     bookmark,
                     dry_run,
                 } => commands::push::run(&config, revision.as_deref(), bookmark.as_deref(), dry_run)?,
-                Commands::Land { bookmark, dry_run } => {
-                    commands::land::run(&config, bookmark.as_deref(), dry_run)?
+                Commands::Prune { bookmark, dry_run } => {
+                    commands::prune::run(&config, bookmark.as_deref(), dry_run)?
                 }
             }
         }

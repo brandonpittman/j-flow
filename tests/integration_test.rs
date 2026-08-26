@@ -146,12 +146,12 @@ fn test_jf_status_default_command() {
 // Tests that require a remote repository use create_jj_repo_with_remote()
 
 #[test]
-fn test_jf_land_dry_run_with_remote() {
+fn test_jf_prune_dry_run_with_remote() {
     let (repo_dir, _remote_dir) = create_jj_repo_with_remote();
     create_jflow_config(repo_dir.path());
 
     let mut cmd = Command::cargo_bin("jf").unwrap();
-    cmd.args(["land", "--dry-run"])
+    cmd.args(["prune", "--dry-run"])
         .current_dir(repo_dir.path())
         .assert()
         .success()
@@ -353,13 +353,13 @@ fn test_jf_push_no_changes() {
 }
 
 #[test]
-fn test_jf_land_empty_stack() {
+fn test_jf_prune_empty_stack() {
     let (repo_dir, _remote_dir) = create_jj_repo_with_remote();
     create_jflow_config(repo_dir.path());
 
     // No bookmarks to land
     let mut cmd = Command::cargo_bin("jf").unwrap();
-    cmd.args(["land", "--dry-run"])
+    cmd.args(["prune", "--dry-run"])
         .current_dir(repo_dir.path())
         .assert()
         .success()
