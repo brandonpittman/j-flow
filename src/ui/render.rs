@@ -303,7 +303,7 @@ impl Renderer {
 
         suggestions.push(format!(
             "  {}  {}",
-            "jf pull".color(self.theme.text),
+            "jj git fetch".color(self.theme.text),
             "update from remote".color(self.theme.overlay)
         ));
 
@@ -389,8 +389,9 @@ mod tests {
         let lines = r.suggestion_lines(&[]);
         assert!(!lines.is_empty());
         for line in &lines {
+            let after_indent = line.strip_prefix("  ");
             assert!(
-                line.starts_with("  jf "),
+                after_indent.is_some_and(|rest| rest.starts_with(|c: char| c.is_ascii_alphabetic())),
                 "commands must be left-aligned with no icon prefix: {:?}",
                 line
             );
