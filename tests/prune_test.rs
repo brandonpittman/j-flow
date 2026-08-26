@@ -219,3 +219,80 @@ fn test_prune_abandons_stranded_commits() {
         log
     );
 }
+
+/// A merged PR with nothing stacked above it: the only thing descending from
+/// the stranded commits is the work in progress, and it must end up on the new
+/// trunk rather than beside it.
+#[test]
+fn test_prune_reattaches_work_left_below_the_merge() {
+    let (repo, remote) = create_jj_repo_with_remote();
+    create_jflow_config(repo.path());
+
+    std::fs::write(repo.path().join("feature.txt"), "v1").unwrap();
+    jj(&repo, &["describe", "-m", "Add feature"]);
+    jj(&repo, &["bookmark", "create", "feat", "-r", "@"]);
+
+    let (_shim, path, _log) = gh_shim();
+    Command::cargo_bin("jf")
+        .unwrap()
+        .args(["push"])
+        .env("PATH", &path)
+        .current_dir(repo.path())
+        .assert()
+        .success();
+
+    // Unmerged work on top — no second bookmark, so nothing above it merges
+    jj(&repo, &["new"]);
+    std::fs::write(repo.path().join("second.txt"), "v1").unwrap();
+    jj(&repo, &["describe", "-m", "Second change"]);
+
+    squash_merge_on_remote(remote.path(), "feat", "Add feature (#1)");
+
+    let (_shim, path, _log) = gh_shim_with_merged(&["feat"]);
+    Command::cargo_bin("jf")
+        .unwrap()
+        .args(["prune"])
+        .env("PATH", &path)
+        .current_dir(repo.path())
+        .assert()
+        .success();
+
+    let on_trunk = std::process::Command::new("jj")
+        .args([
+            "log",
+            "-r",
+            "@ & main@origin::",
+            "--no-graph",
+            "-T",
+            "commit_id ++ \"\\n\"",
+        ])
+        .current_dir(repo.path())
+        .output()
+        .unwrap();
+    let on_trunk = String::from_utf8_lossy(&on_trunk.stdout);
+
+    let graph = std::process::Command::new("jj")
+        .args([
+            "log",
+            "-r",
+            "all()",
+            "--no-graph",
+            "-T",
+            "commit_id.short() ++ \" \" ++ bookmarks ++ \" \" ++ description.first_line() ++ \"\\n\"",
+        ])
+        .current_dir(repo.path())
+        .output()
+        .unwrap();
+
+    assert!(
+        !on_trunk.trim().is_empty(),
+        "working copy must descend from the merged trunk; graph:\n{}",
+        String::from_utf8_lossy(&graph.stdout)
+    );
+
+    // and the merged change must still be present in the working copy
+    assert!(
+        repo.path().join("feature.txt").exists(),
+        "merged content must not be reverted in the working copy"
+    );
+}
