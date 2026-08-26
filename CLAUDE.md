@@ -30,10 +30,7 @@ src/
 │   ├── init.rs       # Initialize jflow config
 │   ├── status.rs     # Show stack with PR status
 │   ├── push.rs       # Push changes, create/update PRs
-│   ├── pull.rs       # Fetch and rebase stack
-│   ├── land.rs       # Clean up merged PRs
-│   ├── reorder.rs    # Reorder changes in stack
-│   └── wip.rs        # Work-in-progress management
+│   └── prune.rs      # Clean up after PRs merge
 ├── jj/               # jj interaction layer
 │   ├── mod.rs        # Module exports
 │   ├── query.rs      # Query jj for changes, bookmarks
@@ -63,8 +60,6 @@ primary = "main"          # Primary branch (main/master/trunk)
                           # Note: "trunk" is accepted as alias for backward compat
 
 [github]
-push_style = "squash"     # "squash" (force-push) or "append" (incremental)
-append_prefixes = []      # Bookmark prefixes that always push append-style
 merge_style = "squash"    # "squash", "merge", or "rebase"
 stack_context = true      # Add stack info to PR descriptions
 
@@ -72,9 +67,6 @@ stack_context = true      # Add stack info to PR descriptions
 theme = "catppuccin"      # catppuccin, nord, dracula, default
 icons = "unicode"         # unicode, ascii, nerdfont
 show_commit_ids = false   # Show git commit hashes
-
-[bookmarks]
-prefix = ""               # Prefix for auto-created bookmarks (e.g., "jf/")
 ```
 
 ## Commands
@@ -84,11 +76,8 @@ prefix = ""               # Prefix for auto-created bookmarks (e.g., "jf/")
 | `jf` / `jf status`    | Show stack with sync status                      |
 | `jf init`             | Initialize jflow config (skips if global exists) |
 | `jf init --local`     | Force create local .jflow.toml                   |
-| `jf push` / `jf up`   | Push changes, create PRs                         |
-| `jf pull` / `jf down` | Fetch and rebase                                 |
-| `jf land`             | Clean up merged PRs                              |
-| `jf reorder`          | Reorder stack changes                            |
-| `jf wip`              | Manage work-in-progress                          |
+| `jf push`             | Push bookmarks, open PRs, link the stack         |
+| `jf prune`            | Clean up after PRs merge                         |
 
 ## Key Implementation Details
 
@@ -106,29 +95,48 @@ The stack is queried using revset: `::@ ~ ::primary@remote`
 - Local bookmarks and their change IDs
 - Remote tracking status (synced, ahead, behind, diverged)
 
-### PR Workflow
+### Immutability
+
+`jf init` sets the repo's `immutable_heads()` to
+`builtin_immutable_heads() | remote_bookmarks()`, so anything pushed is history
+and jj refuses to rewrite it. jj's default leaves *tracked* remote bookmarks
+mutable, which is every bookmark jflow creates — hence the explicit setting.
+This is what removed the squash/append push styles: with no rewrite possible,
+`jj git push` only ever adds or fast-forwards.
+
+### Push Workflow
+
+The user places bookmarks; jflow never creates them.
 
 1. `jf push` ensures primary branch exists on remote
-2. Creates bookmarks for changes without them
-3. Pushes bookmarks to remote
-4. Creates GitHub PRs via `gh` CLI (if available)
+2. Pushes every bookmark in the stack in one `jj git push`
+3. Opens a PR for any bookmark lacking one, based on the nearest bookmarked ancestor
+4. `gh stack link <bookmarks bottom-to-top>` binds them into a GitHub stack
 
-### Landing PRs
+`gh stack link` is the seam: it keeps no local tracking state and is documented
+for branches managed by an external tool. The rest of `gh stack` is unusable
+from jj — `view`, `sync` and friends need a checked-out git branch, and jj
+leaves HEAD detached. Exit code 9 means the repo does not have stacked PRs
+enabled.
 
-`jf land` workflow:
+### Pruning merged PRs
 
-1. Fetches latest from remote
-2. Finds bookmarks whose PRs are merged (via `gh pr view --json state`)
-3. Deletes local and remote bookmarks
-4. Rebases remaining stack onto primary
-5. Creates a new empty commit for continued work
+`jf prune` fetches, then per merged bookmark deletes it locally and remotely and
+abandons what it stranded. Order is load-bearing: a commit is immutable because
+a remote bookmark points at it, so the bookmark must go first. There is no
+rebase step — GitHub rebases the branches above a merged PR server-side and
+`jj git fetch` adopts that.
 
 ## Testing
 
 ### Test Structure
 
 - **Unit tests**: In each module (`#[cfg(test)]` blocks)
-- **Integration tests**: `tests/integration_test.rs`
+- **Integration tests**: `tests/integration_test.rs`, `push_test.rs`, `prune_test.rs`
+
+Test repos pin `immutable_heads()` to jj's builtin default (`pin_repo_config` in
+`tests/common/mod.rs`) so a developer's own immutability policy cannot turn the
+suite red.
 
 ### Running Tests
 
