@@ -17,20 +17,28 @@ pub fn create_jj_repo() -> TempDir {
         .output()
         .expect("Failed to init jj repo");
 
-    // Set up user for commits
-    std::process::Command::new("jj")
-        .args(["config", "set", "--repo", "user.name", "Test User"])
-        .current_dir(dir.path())
-        .output()
-        .expect("Failed to set user.name");
-
-    std::process::Command::new("jj")
-        .args(["config", "set", "--repo", "user.email", "test@test.com"])
-        .current_dir(dir.path())
-        .output()
-        .expect("Failed to set user.email");
+    pin_repo_config(dir.path());
 
     dir
+}
+
+/// A test repo's identity and mutability must be properties of the test, not
+/// of the machine running it — jj reads the developer's user config otherwise.
+fn pin_repo_config(dir: &Path) {
+    for (key, value) in [
+        ("user.name", "Test User"),
+        ("user.email", "test@test.com"),
+        (
+            r#"revset-aliases."immutable_heads()""#,
+            "builtin_immutable_heads()",
+        ),
+    ] {
+        std::process::Command::new("jj")
+            .args(["config", "set", "--repo", key, value])
+            .current_dir(dir)
+            .output()
+            .expect("Failed to set repo config");
+    }
 }
 
 /// Helper to create a jj repo with a local bare git remote as "origin"
@@ -242,13 +250,7 @@ pub fn create_jj_clone(remote: &Path) -> TempDir {
         String::from_utf8_lossy(&output.stderr)
     );
 
-    for (key, value) in [("user.name", "Test User"), ("user.email", "test@test.com")] {
-        std::process::Command::new("jj")
-            .args(["config", "set", "--repo", key, value])
-            .current_dir(dir.path())
-            .output()
-            .expect("Failed to set user config");
-    }
+    pin_repo_config(dir.path());
 
     // Keep .jflow.toml out of the working copy diff (real users gitignore
     // it or use ~/.jflow.toml) — jj would otherwise auto-track it and the
