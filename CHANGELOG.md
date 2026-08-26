@@ -2,6 +2,28 @@
 
 All notable changes to jflow will be documented in this file.
 
+## [0.6.0] - 2026-08-26
+
+### 💥 Breaking Changes
+
+- `jf pull` removed. It fetched and then rebased the stack onto trunk; GitHub performs that rebase server-side when a lower pull request merges, and `jj git fetch` adopts the result. What is left of it is `jj git fetch`.
+- `jf wip` and `jf reorder` removed.
+- `jf land` is now `jf prune`. GitHub merges the stack — `gh stack merge` — so the command that runs afterwards is named for what it does: delete merged bookmarks and abandon the commits they stranded.
+- `jf push --squash` and `--append` removed, along with the `[github] push_style` and `append_prefixes` and `[bookmarks] prefix` config keys.
+- `jf push -b <name>` now selects a bookmark to push rather than naming one to create. Bookmarks are yours to place; push no longer creates them or prompts for a name.
+- `jf init` refuses a repository initialised with `--no-colocate`. `gh` resolves the repository through git, so without a `.git` directory no pull request or stack operation can run.
+
+### ✨ New Features
+
+- `jf push` links the stack on GitHub with `gh stack link`, which keeps no local tracking state and is built for branches managed by an external tool. A repository without stacked pull requests enabled reports exit code 9; the individually based pull requests still stand.
+- `jf init` sets the repository's `immutable_heads()` to `builtin_immutable_heads() | remote_bookmarks()`, so anything pushed is history and jj refuses to rewrite it. jj's own default leaves tracked remote bookmarks mutable, which is every bookmark jflow creates. This is what removed the push styles: with no rewrite possible, a push only ever adds or fast-forwards.
+- `jf prune` finds merged pull requests with a single `gh pr list` rather than one `gh pr view` per bookmark.
+
+### 📋 Requirements
+
+- `gh` with the `github/gh-stack` extension (`gh extension install github/gh-stack`)
+- A colocated jj repository
+
 ## [0.5.2] - 2026-07-08
 
 ### 🐛 Fixes
