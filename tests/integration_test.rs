@@ -50,6 +50,49 @@ fn test_jf_init_creates_config() {
 }
 
 #[test]
+fn test_jf_init_sets_immutability_policy() {
+    let dir = create_jj_repo();
+
+    let mut cmd = Command::cargo_bin("jf").unwrap();
+    cmd.args(["init", "--defaults", "--local"])
+        .current_dir(dir.path())
+        .assert()
+        .success();
+
+    let policy = std::process::Command::new("jj")
+        .args(["config", "get", r#"revset-aliases."immutable_heads()""#])
+        .current_dir(dir.path())
+        .output()
+        .expect("Failed to read immutable_heads()");
+    let policy = String::from_utf8_lossy(&policy.stdout);
+
+    assert!(
+        policy.contains("remote_bookmarks()"),
+        "pushed commits must be immutable, got: {:?}",
+        policy
+    );
+}
+
+#[test]
+fn test_jf_init_refuses_non_colocated_repo() {
+    let dir = tempdir().unwrap();
+    std::process::Command::new("jj")
+        .args(["git", "init", "--no-colocate"])
+        .current_dir(dir.path())
+        .output()
+        .expect("Failed to init non-colocated jj repo");
+
+    let mut cmd = Command::cargo_bin("jf").unwrap();
+    cmd.args(["init", "--defaults", "--local"])
+        .current_dir(dir.path())
+        .assert()
+        .success()
+        .stderr(predicate::str::contains("colocated"));
+
+    assert!(!dir.path().join(".jflow.toml").exists());
+}
+
+#[test]
 fn test_jf_init_fails_outside_jj_repo() {
     let dir = tempdir().unwrap();
 

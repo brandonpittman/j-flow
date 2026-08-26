@@ -19,6 +19,14 @@ pub fn run(use_defaults: bool, create_github_repo: bool, force_local: bool) -> R
         return Ok(());
     }
 
+    if !is_colocated() {
+        renderer.error("Not a colocated repository. jflow drives gh, which resolves the repo through git.");
+        println!("Re-create it with 'jj git init --colocate', or clone with 'jj git clone --colocate'.");
+        return Ok(());
+    }
+
+    set_immutability_policy(&renderer)?;
+
     // Create GitHub repo if requested
     if create_github_repo {
         create_github_repository(&renderer)?;
@@ -91,6 +99,28 @@ pub fn run(use_defaults: bool, create_github_repo: bool, force_local: bool) -> R
 
 fn is_jj_repo() -> bool {
     jj::run_jj(&["status"]).is_ok()
+}
+
+fn is_colocated() -> bool {
+    Path::new(".git").exists()
+}
+
+/// jj's default leaves tracked remote bookmarks mutable — which is every
+/// bookmark jflow creates. Pushed work is history; jj should refuse to rewrite it.
+fn set_immutability_policy(renderer: &Renderer) -> Result<()> {
+    const POLICY: &str = "builtin_immutable_heads() | remote_bookmarks()";
+
+    jj::run_jj(&[
+        "config",
+        "set",
+        "--repo",
+        r#"revset-aliases."immutable_heads()""#,
+        POLICY,
+    ])
+    .context("Failed to set immutable_heads()")?;
+
+    renderer.success("Pushed commits are now immutable");
+    Ok(())
 }
 
 fn detect_primary_branch() -> Result<Option<String>> {
