@@ -33,8 +33,11 @@ pub fn run(
         None => config.push_style(),
     };
 
-    // Ensure primary branch exists on remote
-    ensure_primary_exists(config, &renderer)?;
+    // A dry run reports this instead of doing it — nothing about --dry-run
+    // may reach the remote
+    if !dry_run {
+        ensure_primary_exists(config, &renderer)?;
+    }
 
     // Get the changes to push. Empty changes with no description (like a
     // fresh working copy) aren't real work — skip them.
@@ -53,6 +56,12 @@ pub fn run(
 
     if dry_run {
         println!("\nDry run - would push:");
+        if !primary_exists_on_remote(config) {
+            println!(
+                "  {} (created first — no {} on {})",
+                config.remote.primary, config.remote.primary, config.remote.name
+            );
+        }
         for change in &changes {
             let short_id = &change.change_id[..8.min(change.change_id.len())];
             let desc = change.description.lines().next().unwrap_or("(no description)");
@@ -156,17 +165,18 @@ pub fn run(
     Ok(())
 }
 
+fn primary_exists_on_remote(config: &Config) -> bool {
+    let primary_ref = format!("{}@{}", config.remote.primary, config.remote.name);
+    jj::run_jj(&["log", "-r", &primary_ref, "--limit", "1", "--no-graph"]).is_ok()
+}
+
 /// Ensure the primary branch (e.g., main) exists on the remote.
 /// If there's no main@origin, create it from the root of the stack.
 fn ensure_primary_exists(config: &Config, renderer: &Renderer) -> Result<()> {
     let primary = &config.remote.primary;
     let remote = &config.remote.name;
-    let primary_ref = format!("{}@{}", primary, remote);
 
-    // Check if primary@remote exists
-    let result = jj::run_jj(&["log", "-r", &primary_ref, "--limit", "1", "--no-graph"]);
-    if result.is_ok() {
-        // Primary exists on remote, nothing to do
+    if primary_exists_on_remote(config) {
         return Ok(());
     }
 

@@ -834,3 +834,31 @@ push_style = "append"
 
     assert!(git_ref_exists(remote.path(), "refs/heads/feat"));
 }
+
+#[test]
+fn test_push_dry_run_touches_no_remote() {
+    // The remote has no branches at all, so anything jf creates shows up
+    let (repo, remote) = create_jj_repo_with_empty_remote();
+    create_jflow_config(repo.path());
+    jj(&repo, &["describe", "-m", "Add feature"]);
+    jj(&repo, &["bookmark", "create", "feat", "-r", "@"]);
+    let (_shim, path, log) = gh_shim();
+
+    Command::cargo_bin("jf")
+        .unwrap()
+        .args(["push", "--dry-run"])
+        .env("PATH", &path)
+        .current_dir(repo.path())
+        .assert()
+        .success();
+
+    assert!(
+        !git_ref_exists(remote.path(), "refs/heads/main"),
+        "a dry run must not create the primary branch on the remote"
+    );
+    assert!(!git_ref_exists(remote.path(), "refs/heads/feat"));
+    assert_eq!(
+        std::fs::read_to_string(log).unwrap_or_default().matches("pr create").count(),
+        0
+    );
+}
