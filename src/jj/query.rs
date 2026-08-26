@@ -29,14 +29,13 @@ pub fn run_jj(args: &[&str]) -> Result<String> {
 
 /// Query changes using a revset
 pub fn query_changes(revset: &str) -> Result<Vec<Change>> {
-    // jj template syntax uses concat() and string literals
     let template = r#"concat(
-        "{\"change_id\":\"", change_id, "\",",
-        "\"commit_id\":\"", commit_id, "\",",
-        "\"description\":\"", description.first_line(), "\",",
-        "\"empty\":", empty, ",",
-        "\"author\":{\"name\":\"", author.name(), "\",\"email\":\"", author.email(), "\"},",
-        "\"bookmarks\":[", bookmarks.map(|b| concat("\"", b.name(), "\"")).join(","), "]",
+        "{\"change_id\":", json(change_id), ",",
+        "\"commit_id\":", json(commit_id), ",",
+        "\"description\":", json(description.first_line()), ",",
+        "\"empty\":", json(empty), ",",
+        "\"author\":{\"name\":", json(author.name()), ",\"email\":", json(author.email()), "},",
+        "\"bookmarks\":", json(bookmarks.map(|b| b.name())),
         "}\n"
     )"#;
 
@@ -77,12 +76,12 @@ fn query_bookmarks(remote_name: &str) -> Result<Vec<Bookmark>> {
     // Use jj template to get structured bookmark data
     // Use self.tracking_present() to check if this is a tracked remote ref before accessing tracking counts
     let template = r#"concat(
-        "{\"name\":\"", name, "\",",
-        "\"remote\":", if(remote, concat("\"", remote, "\""), "null"), ",",
-        "\"change_id\":", if(normal_target, concat("\"", normal_target.change_id().short(), "\""), "null"), ",",
-        "\"synced\":", self.synced(), ",",
-        "\"ahead\":", if(self.tracking_present(), tracking_ahead_count.exact(), "null"), ",",
-        "\"behind\":", if(self.tracking_present(), tracking_behind_count.exact(), "null"),
+        "{\"name\":", json(name), ",",
+        "\"remote\":", if(remote, json(remote), "null"), ",",
+        "\"change_id\":", if(normal_target, json(normal_target.change_id().short()), "null"), ",",
+        "\"synced\":", json(self.synced()), ",",
+        "\"ahead\":", if(self.tracking_present(), json(tracking_ahead_count.exact()), "null"), ",",
+        "\"behind\":", if(self.tracking_present(), json(tracking_behind_count.exact()), "null"),
         "}\n"
     )"#;
 
