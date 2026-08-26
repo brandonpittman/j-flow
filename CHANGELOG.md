@@ -2,6 +2,12 @@
 
 All notable changes to jflow will be documented in this file.
 
+## [0.6.2] - 2026-08-26
+
+### 🐛 Fixes
+
+- `jf push` names the undescribed commit that blocks a push, and the bookmark it blocks. `jj git push` carries every commit from the remote's position up to the bookmark, so an undescribed commit anywhere beneath one stops the push — typically the empty commit jj leaves as the working copy after a push, once the next `jj new` has buried it under real work. Previously this surfaced as jj's own message, naming a commit id with no indication of which bookmark it sat beneath. The remedy is now printed with it: `jj abandon` when the commit is empty, `jj describe` when it is not.
+
 ## [0.6.1] - 2026-08-26
 
 ### 🐛 Fixes
