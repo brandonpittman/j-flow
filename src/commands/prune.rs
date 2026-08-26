@@ -61,6 +61,8 @@ pub fn run(config: &Config, bookmark: Option<&str>, dry_run: bool) -> Result<()>
         abandon_stranded(target, config, &renderer)?;
     }
 
+    reattach_to_trunk(config, &renderer)?;
+
     renderer.success("Cleanup complete!");
     println!();
 
@@ -112,6 +114,24 @@ fn bookmark_target(name: &str) -> Result<Option<String>> {
         Ok(s) => s.lines().next().map(str::trim).filter(|s| !s.is_empty()).map(str::to_string),
         Err(_) => None,
     })
+}
+
+/// Abandoning a stranded commit drops its descendants onto that commit's
+/// parent — the trunk as it stood before the merge. Anything left beside the
+/// trunk rather than on it gets moved back.
+fn reattach_to_trunk(config: &Config, renderer: &Renderer) -> Result<()> {
+    let trunk = config.trunk_ref();
+    let adrift = format!("roots(mutable() ~ ::{trunk} ~ {trunk}::)");
+
+    let roots = jj::run_jj(&["log", "-r", &adrift, "--no-graph", "-T", "commit_id ++ \"\\n\""])
+        .unwrap_or_default();
+    if roots.trim().is_empty() {
+        return Ok(());
+    }
+
+    jj::run_jj(&["rebase", "-s", &adrift, "-d", &trunk])?;
+    renderer.info(&format!("Moved remaining work onto {}", trunk));
+    Ok(())
 }
 
 /// Commits the merged bookmark left behind: reachable from where it pointed,
