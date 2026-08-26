@@ -154,33 +154,6 @@ pub fn jj_commit_id(repo: &TempDir, rev: &str) -> String {
     String::from_utf8_lossy(&output.stdout).trim().to_string()
 }
 
-/// Get the git tree id of a revision in a jj repo (jj 0.42 colocates by
-/// default, so the workspace root has a .git; fall back to jj's internal
-/// store for non-colocated repos).
-pub fn jj_tree_id(repo: &TempDir, rev: &str) -> String {
-    let commit_id = jj_commit_id(repo, rev);
-    let git_dir = if repo.path().join(".git").exists() {
-        repo.path().join(".git")
-    } else {
-        repo.path().join(".jj/repo/store/git")
-    };
-    let output = std::process::Command::new("git")
-        .args([
-            "--git-dir",
-            git_dir.to_str().unwrap(),
-            "rev-parse",
-            &format!("{}^{{tree}}", commit_id),
-        ])
-        .output()
-        .expect("Failed to run git rev-parse for tree");
-    assert!(
-        output.status.success(),
-        "tree lookup failed: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    String::from_utf8_lossy(&output.stdout).trim().to_string()
-}
-
 /// Fake `gh` shim: writes an executable `gh` script into a fresh tempdir.
 /// The script logs its argv to a log file and returns canned responses:
 /// `--version` succeeds, `pr view` exits 1 (no PR exists), `pr create`
@@ -241,6 +214,9 @@ case "$1" in
   --version) echo "gh version 2.0.0"; exit 0 ;;
   pr)
     case "$2" in
+      list)
+        for b in {merged_list}; do echo "$b"; done
+        exit 0 ;;
       view)
         case "{merged_list}" in
           *" $3 "*) echo "MERGED"; exit 0 ;;
@@ -264,41 +240,6 @@ exit 0
         std::env::var("PATH").unwrap()
     );
     (dir, path, log)
-}
-
-/// Clone the bare remote into a fresh jj repo — a "second machine".
-/// Uses the same test user so wip/<user> bookmark names match.
-pub fn create_jj_clone(remote: &Path) -> TempDir {
-    let dir = tempdir().unwrap();
-    let output = std::process::Command::new("jj")
-        .args([
-            "git",
-            "clone",
-            remote.to_str().unwrap(),
-            dir.path().to_str().unwrap(),
-        ])
-        .output()
-        .expect("Failed to run jj git clone");
-    assert!(
-        output.status.success(),
-        "jj git clone failed: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-
-    pin_repo_config(dir.path());
-
-    // Keep .jflow.toml out of the working copy diff (real users gitignore
-    // it or use ~/.jflow.toml) — jj would otherwise auto-track it and the
-    // clone's working copy would no longer be empty
-    for git_dir in [".git", ".jj/repo/store/git"] {
-        let info = dir.path().join(git_dir).join("info");
-        if info.parent().unwrap().exists() {
-            fs::create_dir_all(&info).unwrap();
-            fs::write(info.join("exclude"), ".jflow.toml\n").unwrap();
-        }
-    }
-
-    dir
 }
 
 /// Simulate GitHub squash-merging `branch` into main on the bare remote:
@@ -329,14 +270,13 @@ pub fn squash_merge_on_remote(bare: &Path, branch: &str, message: &str) -> Strin
     merged
 }
 
-/// Move `branch` on the bare remote to a synthetic child of its current
-/// head (same tree, new commit) — like an append push made from another
-/// machine, which the local jj repo has never imported. Returns the new
-/// branch head sha.
-pub fn append_synthetic_on_remote(bare: &Path, branch: &str, message: &str) -> String {
+/// Replay `branch` on the bare remote onto `onto`, keeping its tree — what
+/// GitHub does to the branches above a stacked PR when a lower one merges.
+/// Returns the new branch head sha.
+pub fn rebase_branch_on_remote(bare: &Path, branch: &str, onto: &str) -> String {
     let run = |args: &[&str]| -> String {
         let output = std::process::Command::new("git")
-            .args(["-c", "user.name=Other", "-c", "user.email=other@test.com"])
+            .args(["-c", "user.name=GitHub", "-c", "user.email=noreply@github.com"])
             .args(args)
             .current_dir(bare)
             .output()
@@ -350,12 +290,11 @@ pub fn append_synthetic_on_remote(bare: &Path, branch: &str, message: &str) -> S
         String::from_utf8_lossy(&output.stdout).trim().to_string()
     };
 
-    let branch_ref = format!("refs/heads/{}", branch);
-    let tree = run(&["rev-parse", &format!("{}^{{tree}}", branch_ref)]);
-    let head = run(&["rev-parse", &branch_ref]);
-    let synthetic = run(&["commit-tree", &tree, "-p", &head, "-m", message]);
-    run(&["update-ref", &branch_ref, &synthetic]);
-    synthetic
+    let tree = run(&["rev-parse", &format!("refs/heads/{}^{{tree}}", branch)]);
+    let base = run(&["rev-parse", &format!("refs/heads/{}", onto)]);
+    let replayed = run(&["commit-tree", &tree, "-p", &base, "-m", "replayed"]);
+    run(&["update-ref", &format!("refs/heads/{}", branch), &replayed]);
+    replayed
 }
 
 /// A PATH containing ONLY symlinks to the real `jj` and `git`, so `gh`
