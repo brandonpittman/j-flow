@@ -2,6 +2,12 @@
 
 All notable changes to jflow will be documented in this file.
 
+## [0.6.1] - 2026-08-26
+
+### 🐛 Fixes
+
+- `jf prune` left the work in progress beside the trunk instead of on it. Abandoning a stranded commit makes jj rebase its descendants onto that commit's parent — the trunk as it stood before the merge — so when the merged pull request had nothing stacked above it, the working copy came to rest as a sibling of the new trunk with the merged change reverted in it. Prune now reattaches every mutable chain that is neither an ancestor nor a descendant of the trunk.
+
 ## [0.6.0] - 2026-08-26
 
 ### 💥 Breaking Changes
