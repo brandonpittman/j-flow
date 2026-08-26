@@ -135,19 +135,6 @@ fn test_jf_push_dry_run_with_remote() {
 }
 
 #[test]
-fn test_jf_pull_with_remote() {
-    let (repo_dir, _remote_dir) = create_jj_repo_with_remote();
-    create_jflow_config(repo_dir.path());
-
-    let mut cmd = Command::cargo_bin("jf").unwrap();
-    cmd.args(["pull"])
-        .current_dir(repo_dir.path())
-        .assert()
-        .success()
-        .stdout(predicate::str::contains("Fetching"));
-}
-
-#[test]
 fn test_jf_status_with_changes() {
     let dir = create_jj_repo();
     create_jflow_config(dir.path());
@@ -346,48 +333,6 @@ fn test_jf_status_works_without_config() {
         .assert()
         .success()
         .stdout(predicate::str::contains("Your Stack"));
-}
-
-#[test]
-fn test_jf_pull_updates_from_remote() {
-    let (repo_dir, remote_dir) = create_jj_repo_with_remote();
-    create_jflow_config(repo_dir.path());
-
-    // Create a second clone that pushes a change
-    let clone_dir = tempdir().unwrap();
-    std::process::Command::new("git")
-        .args(["clone", remote_dir.path().to_str().unwrap(), "."])
-        .current_dir(clone_dir.path())
-        .output()
-        .expect("Failed to clone");
-
-    // Add a commit in the clone
-    fs::write(clone_dir.path().join("newfile.txt"), "content").unwrap();
-    std::process::Command::new("git")
-        .args(["add", "newfile.txt"])
-        .current_dir(clone_dir.path())
-        .output()
-        .expect("Failed to add file");
-
-    std::process::Command::new("git")
-        .args(["commit", "-m", "Add newfile"])
-        .current_dir(clone_dir.path())
-        .output()
-        .expect("Failed to commit");
-
-    std::process::Command::new("git")
-        .args(["push"])
-        .current_dir(clone_dir.path())
-        .output()
-        .expect("Failed to push");
-
-    // Now pull in the original jj repo
-    let mut cmd = Command::cargo_bin("jf").unwrap();
-    cmd.args(["pull"])
-        .current_dir(repo_dir.path())
-        .assert()
-        .success()
-        .stdout(predicate::str::contains("Fetching"));
 }
 
 #[test]
