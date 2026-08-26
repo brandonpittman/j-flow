@@ -291,7 +291,9 @@ fn test_jf_status_with_special_chars_in_description() {
     let mut cmd = Command::cargo_bin("jf").unwrap();
     cmd.current_dir(dir.path())
         .assert()
-        .success();
+        .success()
+        .stdout(predicate::str::contains("Fix \"bug\" with 'quotes' & <angles>"))
+        .stderr(predicate::str::contains("Failed to parse").not());
 }
 
 #[test]
