@@ -58,37 +58,18 @@ fn collect_layers<'a>(changes: &'a [jj::Change], only: Option<&str>) -> Vec<Laye
             let name = change.bookmarks.first()?.clone();
             Some(Layer { name, change })
         })
-        .collect();
+        .filter(|layer| only.is_none_or(|name| layer.name == name))
+        .collect()
+}
 
-    if let Some(only) = bookmark {
-        layers.retain(|l| l.name == only);
-    }
-
-    if layers.is_empty() {
-        renderer.info("No bookmarks to push");
-        println!();
-        println!("Bookmarks are the pull request boundaries. Place one with:");
-        println!("  jj bookmark set <name> -r <change>");
-        return Ok(());
-    }
-
+/// A pull request takes its title from the change, so the change needs one.
+fn reject_undescribed(layers: &[Layer], renderer: &Renderer) -> Result<()> {
     let undescribed: Vec<&Layer> = layers
         .iter()
         .filter(|l| l.change.description.trim().is_empty())
         .collect();
 
-    if dry_run {
-        println!("\nDry run - would push:");
-        if !primary_exists_on_remote(config) {
-            println!(
-                "  {} (created first — no {} on {})",
-                config.remote.primary, config.remote.primary, config.remote.name
-            );
-        }
-        for layer in &layers {
-            let base = get_base_branch_for_change(&layer.change.change_id, config)?;
-            println!("  {} (base: {})", layer.name, base);
-        }
+    if undescribed.is_empty() {
         return Ok(());
     }
 
@@ -144,10 +125,6 @@ fn open_missing_prs(layers: &[Layer], config: &Config, renderer: &Renderer) -> R
             }
         }
     }
-
-    link_stack(&layers, &renderer)?;
-
-    renderer.success("Done!");
     Ok(())
 }
 
